@@ -1,0 +1,29 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: producer
+  namespace: flighttracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: producer
+  template:
+    metadata:
+      labels:
+        app: producer
+    spec:
+      containers:
+        - name: producer
+          image: flighttracker-producer:cleancheck
+          imagePullPolicy: IfNotPresent
+
+          workingDir: /app
+          command: ["dotnet", "FlightTracker.Producer.dll"]
+
+          env:
+            - name: Kafka__BootstrapServers
+              value: "kafka:29092"
+
+            - name: Kafka__Topic
+              value: "flight-observations"

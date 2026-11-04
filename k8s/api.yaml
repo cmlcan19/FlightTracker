@@ -1,0 +1,62 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: flighttracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: flighttracker-api:cleancheck
+          imagePullPolicy: IfNotPresent
+
+          workingDir: /app
+          command: ["dotnet", "FlightTracker.Api.dll"]
+
+          ports:
+            - containerPort: 8080
+
+          env:
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+
+            - name: Kafka__BootstrapServers
+              value: "kafka:29092"
+
+            - name: Kafka__Topic
+              value: "flight-observations"
+
+            - name: Kafka__GroupId
+              value: "flighttracker-api-k8s"
+
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+
+            - name: ConnectionStrings__Postgres
+              value: "Host=postgres;Port=5432;Database=flighttracker;Username=flighttracker;Password=$(POSTGRES_PASSWORD)"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: flighttracker
+spec:
+  type: ClusterIP
+  selector:
+    app: api
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP

@@ -1,0 +1,41 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consumer
+  namespace: flighttracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: consumer
+  template:
+    metadata:
+      labels:
+        app: consumer
+    spec:
+      containers:
+        - name: consumer
+          image: flighttracker-consumer:cleancheck
+          imagePullPolicy: IfNotPresent
+
+          workingDir: /app
+          command: ["dotnet", "FlightTracker.Consumer.dll"]
+
+          env:
+            - name: Kafka__BootstrapServers
+              value: "kafka:29092"
+
+            - name: Kafka__Topic
+              value: "flight-observations"
+
+            - name: Kafka__GroupId
+              value: "flighttracker-consumer-k8s"
+
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+
+            - name: ConnectionStrings__Postgres
+              value: "Host=postgres;Port=5432;Database=flighttracker;Username=flighttracker;Password=$(POSTGRES_PASSWORD)"
