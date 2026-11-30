@@ -52,7 +52,7 @@ http.createServer(async (req,res) => {
   if (req.headers.host !== '127.0.0.1:' + port || !origins.has(req.headers.origin)) return send(403,{error:'Erişim reddedildi.'})
   res.setHeader('Access-Control-Allow-Origin',req.headers.origin)
   res.setHeader('Vary','Origin')
-  if (req.url !== '/flight') return send(404,{})
+  if (req.url !== '/flight' && req.url !== '/support') return send(404,{})
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'Content-Type',
       'Access-Control-Allow-Private-Network':'true'})
@@ -66,10 +66,36 @@ http.createServer(async (req,res) => {
     for await (const chunk of req) {
       chunks.push(chunk)
       size += chunk.length
-      if (size > 16384) return send(413,{error:'Veri çok büyük.'})
+      if (size > 131072) return send(413,{error:'Veri çok büyük.'})
     }
     input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch { return send(400,{error:'Geçersiz veri.'}) }
+  
+  if (req.url === '/support') {
+    const question = typeof input?.question === 'string' ? input.question.trim() : '';
+    const history = input?.history ?? [];
+    if (!question || question.length > 1200) return send(400, {error:'Geçersiz mesaj.'});
+    if (!Array.isArray(history) || history.length > 3 || history.some(turn =>
+      typeof turn?.question !== 'string' || turn.question.length > 1200 ||
+      typeof turn?.answer !== 'string' || turn.answer.length > 1500)) {
+      return send(400, {error:'Geçersiz sohbet geçmişi.'});
+    }
+    if (busy) return send(429, {error:'Bir yanıt hazırlanıyor. Biraz sonra tekrar dene.'});
+    busy = true;
+    try {
+      const prompt = [
+        'FlightTracker Destek Hattısın. Kullanıcıyla doğal sohbet et ve takip sorularında geçmişi kullan.',
+        'Canlı Harita güncel gözlemleri, Geçmiş Kayıtlar arşivi gösterir.',
+        'Uçuş Asistanı haritadan seçilen uçağın ölçümlerini yorumlar.',
+        'Bu genel sohbete canlı konum veya tarife gönderilmiyor. Güncel uçuş bilgisi uydurma. Komut çalıştırma.',
+        JSON.stringify({history, question})
+      ].join('\n');
+      return send(200, {answer: await ask(prompt)});
+    } catch (error) {
+      console.error(error.message);
+      return send(502, {error:'Codex yanıt veremedi. Servis terminalini kontrol et.'});
+    } finally { busy = false; }
+  }
   const question = typeof input?.question === 'string' ? input.question.trim() : topics.get(input?.topic)
   if (!question || question.length > 1200) return send(400,{error:'Soru boş veya çok uzun.'})
   if (!['live','archive'].includes(input.mode)) return send(400,{error:'Uçuş görünümü tanınmadı.'})

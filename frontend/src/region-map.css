@@ -1,0 +1,19 @@
+.flight-region-pin { background: transparent; border: 0; }
+.flight-region-pin span {
+  display: inline-block; transform: translate(-50%, -50%); white-space: nowrap;
+  padding: 2px 6px; color: #fff; background: #183536; border: 1px solid #69c9bb;
+  border-radius: 4px; font: 600 11px/16px system-ui, sans-serif;
+}
+.flight-region-picker {
+  color: #f3f8f6; background: #183536; border: 1px solid #69c9bb;
+  border-radius: 5px; padding: 5px; max-width: min(60vw, 245px);
+}
+
+#scope-switch { display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px; }
+#scope-switch button { display:flex;align-items:center;justify-content:center;gap:7px;font-weight:600; }
+#scope-switch button[aria-pressed=true] { color:#092522;background:var(--mint); }
+#scope-switch b { font-variant-numeric:tabular-nums; }
+#airport-counts { margin:0 0 12px;max-height:35vh;overflow:auto; }
+#airport-counts table { width:100%;border-collapse:collapse;font-size:12px; }
+#airport-counts th,#airport-counts td { text-align:right;padding:5px 3px;border-bottom:1px solid var(--edge); }
+#airport-counts th:first-child,#airport-counts td:first-child { text-align:left; }

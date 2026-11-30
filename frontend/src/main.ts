@@ -2,6 +2,9 @@
 import * as L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './style.css'
+import './region-map.css'
+import { continents, istanbulRoute, countAirport, showAirports, type AirportCount } from './istanbul-map'
+import { flightRegion } from './flight-regions'
 import {
   HubConnectionBuilder,
   HubConnectionState,
@@ -60,25 +63,33 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       Geçmiş Kayıtlar
     </button>
   </nav>
-  <button id="open-map-chat" type="button">Harita Asistanı</button>
+  <button id="open-map-chat" type="button">Destek Hattı</button>
     <button id="refresh" type="button">↻ Yenile</button>
   </header>
   <dialog id="map-chat-dialog" aria-labelledby="map-chat-title">
   <div class="flight-chat-header">
-    <strong id="map-chat-title">Harita Asistanı</strong>
+    <strong id="map-chat-title">Destek Hattı</strong>
     <button id="close-map-chat" type="button" aria-label="Kapat">×</button>
   </div>
 
   <div id="map-chat-messages" role="log" aria-label="Mesajlar"></div>
 
   <form id="map-chat-form">
-    <input id="map-chat-input" aria-label="Uçak ara"
-      placeholder="UAL860 nerede?" autocomplete="off" required />
+    <input id="map-chat-input" aria-label="Destek mesajı" maxlength="1200"
+      placeholder="Bir mesaj yaz…" autocomplete="off" required />
     <button type="submit">Gönder</button>
   </form>
 </dialog>
   <main>
   <section class="console" aria-label="Uçuş filtreleri">
+  <div id="scope-switch" role="group" aria-label="Canlı harita kapsamı">
+    <button id="scope-world" type="button" aria-pressed="true"><b>1</b> Dünya</button>
+    <button id="scope-istanbul" type="button" aria-pressed="false"><b>2</b> İstanbul</button>
+  </div>
+  <section id="airport-counts" hidden aria-label="Havalimanı bazında uçuşlar">
+    <strong></strong>
+    <table><thead><tr><th>Havalimanı</th><th>İstanbul’dan</th><th>İstanbul’a</th></tr></thead><tbody></tbody></table>
+  </section>
   <div class="search-bar">
       <label for="flight-search">Uçak ara</label>
       <input id="flight-search" type="search"
@@ -134,11 +145,11 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <p id="flight-route" role="status"></p>
       </section>
       <div id="panel-content"></div>
-      <button id="open-flight-chat" type="button">Destek hattı ↗</button>
+      <button id="open-flight-chat" type="button">Uçuş Asistanı ↗</button>
 
 <dialog id="flight-chat-dialog" aria-labelledby="flight-chat-title">
   <div class="flight-chat-header">
-    <strong id="flight-chat-title">Destek</strong>
+    <strong id="flight-chat-title">Uçuş Asistanı</strong>
     <button id="close-flight-chat" type="button" aria-label="Sohbeti kapat">×</button>
   </div>
   <section aria-label="Codex uçuş analizi">
@@ -208,7 +219,7 @@ const archiveLoad = $<HTMLButtonElement>('#archive-load')
 // HARİTA
 // =====================================================
 
-const map = L.map('map').setView([41.1, 29], 9)
+const map = L.map('map', { worldCopyJump: true }).fitWorld()
 
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
@@ -235,7 +246,7 @@ let followingSelected = false
 let selectionVersion = 0
 let requestVersion = 0
 let liveMessageCount = 0
-let fittedLiveOnce = false
+
 let archiveLoaded = false
 let archiveTruncated = false
 
@@ -596,15 +607,93 @@ function scheduleVisibilityRefresh(): void {
     refreshVisibility()
   }, 120)
 }
-function getClusterKey(flight: FlightObservation): string {
-  const zoom = map.getZoom()
-  const point = map.project([flight.latitude, flight.longitude], zoom)
-
-  const column = Math.floor(point.x / 64)
-  const row = Math.floor(point.y / 64)
-
-  return [zoom, column, row].join('/')
+type RegionGroup = { center: L.LatLngTuple; points: L.LatLngTuple[] }
+let istanbulView = false
+let worldCamera: { center: L.LatLng, zoom: number, region: string } | undefined
+const worldButton = $<HTMLButtonElement>('#scope-world')
+const istanbulButton = $<HTMLButtonElement>('#scope-istanbul')
+function switchScope(next: boolean): void {
+  if (mode !== 'live' || istanbulView === next) return
+  if (next) worldCamera = { center: map.getCenter(), zoom: map.getZoom(), region: activeRegion }
+  istanbulView = next
+  worldButton.setAttribute('aria-pressed', String(!next))
+  istanbulButton.setAttribute('aria-pressed', String(next))
+  clearSelection()
+  flightSearch.value = ''
+  activeRegion = next ? '' : worldCamera?.region ?? ''
+  if (!next && worldCamera) map.setView(worldCamera.center, worldCamera.zoom, { animate: false })
+  else map.fitWorld({ animate: false })
+  refreshVisibility()
 }
+worldButton.onclick = () => switchScope(false)
+istanbulButton.onclick = () => switchScope(true)
+let activeRegion = ''
+let regionGroups = new Map<string, RegionGroup>()
+const regionPicker = document.createElement('select')
+regionPicker.className = 'flight-region-picker'
+regionPicker.setAttribute('aria-label', 'Uçuş bölgesi')
+regionPicker.add(new Option('Tüm bölgeler', ''))
+const regionControl = new L.Control({ position: 'topright' })
+regionControl.onAdd = () => {
+  L.DomEvent.disableClickPropagation(regionPicker)
+  L.DomEvent.disableScrollPropagation(regionPicker)
+  return regionPicker
+}
+regionControl.addTo(map)
+
+function openRegion(name: string): void {
+  activeRegion = name
+  regionPicker.value = name
+  clearSelection()
+  const group = regionGroups.get(name)
+  if (group?.points.length) {
+    map.fitBounds(L.latLngBounds(group.points), { padding: [32, 32], maxZoom: 8, animate: false })
+  } else {
+    map.fitWorld({ animate: false })
+  }
+  refreshVisibility()
+}
+regionPicker.addEventListener('change', () => openRegion(regionPicker.value))
+
+function refreshRegionMarkers(overview: boolean): void {
+  const shown = new Set<string>()
+  const occupied: L.Bounds[] = []
+  // Keep close labels legible. Every populated sector remains in the picker.
+  for (const name of overview ? [...regionGroups.keys()].sort() : []) {
+    const { center, points } = regionGroups.get(name)!
+    const pixel = map.latLngToContainerPoint(center)
+    const half = L.point(9 + name.length * 3.6, 12)
+    const box = L.bounds(pixel.subtract(half), pixel.add(half))
+    if (!istanbulView && occupied.some(other => other.intersects(box))) continue
+    occupied.push(box)
+    shown.add(name)
+    const existing = clusterMarkers.get(name)
+    const title = name + ' · ' + points.length + ' uçak'
+    if (existing) {
+      if (existing.options.title !== title) {
+        existing.options.title = title
+        const el = existing.getElement()
+        if (el) el.title = title
+      }
+      continue
+    }
+    const label = document.createElement('span')
+    label.textContent = name
+    const marker = L.marker(center, {
+      title, icon: L.divIcon({ className: 'flight-region-pin', html: label, iconSize: [1, 1], iconAnchor: [0, 0] }),
+    })
+    marker.on('click', () => openRegion(name))
+    marker.addTo(clusterLayer)
+    clusterMarkers.set(name, marker)
+  }
+  for (const [name, marker] of clusterMarkers) {
+    if (!shown.has(name)) {
+      clusterLayer.removeLayer(marker)
+      clusterMarkers.delete(name)
+    }
+  }
+}
+
 function refreshVisibility(): void {
   if (mode === 'live') {
     pruneLiveAircraft()
@@ -624,71 +713,53 @@ function refreshVisibility(): void {
     ? matched.slice(0, MAX_ARCHIVE_MARKERS)
     : matched
 
-  const visibleSet = new Set(visible)
-  const clusterCounts = new Map<string, number>()
-  const useClusters = mode === 'live' && map.getZoom() < 8
-
+  const airportCounts = new Map<string, AirportCount>()
+  let liveCount = 0
+  const visibleSet = new Set<AircraftItem>()
+  const overview = mode === 'live' && !activeRegion && !flightSearch.value.trim() && map.getZoom() < 6
+  regionGroups = new Map()
+  if (mode === 'live' && istanbulView) {
+    for (const { name, center } of Object.values(continents)) regionGroups.set(name, { center, points: [] })
+  }
+  const bounds = map.getBounds().pad(0.15)
   for (const item of visible) {
-    const key = getClusterKey(item.flight)
-    clusterCounts.set(key, (clusterCounts.get(key) ?? 0) + 1)
-  }
-
-  const activeKeys = new Set<string>()
-
-  if (useClusters) {
-    for (const item of visible) {
-      const key = getClusterKey(item.flight)
-      const count = clusterCounts.get(key) ?? 0
-
-      if (count < 8) continue
-
-      // Bu uçağı, biraz aşağıdaki döngü tekil ikon olarak çizmesin.
-      visibleSet.delete(item)
-
-      if (activeKeys.has(key)) continue
-      activeKeys.add(key)
-
-      const existing = clusterMarkers.get(key)
-      const number = String(count)
-
-      if (existing) {
-        const element = existing.getElement()
-        if (element && element.textContent !== number) {
-          element.textContent = number
-        }
-        continue
-      }
-
-      const [zoom, column, row] = key.split('/').map(Number)
-      const center = map.unproject(
-        L.point(column * 64 + 32, row * 64 + 32),
-        zoom,
-      )
-
-      const marker = L.marker(center, {
-        icon: L.divIcon({
-          className: 'flight-cluster',
-          html: number,
-          iconSize: [40, 40],
-          iconAnchor: [20, 20],
-        }),
-      })
-
-      marker.on('click', () => {
-        map.setView(center, Math.min(zoom + 2, 8))
-      })
-
-      marker.addTo(clusterLayer)
-      clusterMarkers.set(key, marker)
+    if (mode === 'archive') {
+      visibleSet.add(item)
+      continue
+    }
+    const { latitude, longitude } = item.flight
+    const route = istanbulView ? istanbulRoute(item.flight.callsign) : null
+    if (istanbulView && !route) continue
+    liveCount++
+    const sector = route ? undefined : flightRegion(latitude, longitude)
+    const name = route ? route.continent.name : sector![0]
+    if (route && name === activeRegion) countAirport(airportCounts, route)
+    let group = regionGroups.get(name)
+    if (!group && sector) {
+      const [, south, west, north, east] = sector
+      group = { center: [(south + north) / 2, (west + east) / 2], points: [] }
+      regionGroups.set(name, group)
+    }
+    if (!group) continue
+    group.points.push([latitude, longitude])
+    if (!overview && (!activeRegion || activeRegion === name)
+        && (bounds.contains([latitude, longitude]) || selectedIcao24 === item.flight.icao24)) {
+      visibleSet.add(item)
     }
   }
-
-  for (const [key, marker] of clusterMarkers) {
-    if (!activeKeys.has(key)) {
-      clusterLayer.removeLayer(marker)
-      clusterMarkers.delete(key)
+  if (mode === 'live') {
+    const names = new Set(regionGroups.keys())
+    if (activeRegion) names.add(activeRegion)
+    const options = ['', ...Array.from(names).sort((a, b) => a.localeCompare(b, 'tr'))]
+    if (options.length !== regionPicker.length || options.some((v, i) => regionPicker.options[i]?.value !== v)) {
+      regionPicker.replaceChildren(...options.map(v => new Option(v || 'Tüm bölgeler', v)))
     }
+    regionPicker.options[0].text = istanbulView ? 'Tüm kıtalar' : 'Tüm bölgeler'
+    regionPicker.setAttribute('aria-label', istanbulView ? 'Kıta' : 'Uçuş bölgesi')
+    regionPicker.value = activeRegion
   }
+  showAirports(mode === 'live' && istanbulView ? activeRegion : '', airportCounts)
+  refreshRegionMarkers(overview)
 
   for (const item of aircraft.values()) {
     const stale =
@@ -711,11 +782,14 @@ function refreshVisibility(): void {
     }
   }
 
-  const count = visible.length
+  const count = mode === 'live' ? liveCount : visible.length
   
   if (mode === 'live') {
     status.textContent =
-            `${count} güncel uçak · ${clusterCounts.size} dolu kare · Son 10 dakika`
+            activeRegion
+        ? `${activeRegion} · ${regionGroups.get(activeRegion)?.points.length ?? 0} güncel uçak · Son 10 dakika`
+        : `${count} güncel uçak · ${regionGroups.size} ${istanbulView ? 'kıta' : 'bölge'} · Son 10 dakika`
+    if (istanbulView) status.textContent += ' · IST + SAW · Kayıtlı çağrı kodu rotası'
   } else if (!archiveLoaded) {
     status.textContent =
       'Geçmiş kayıtları görmek için tarih aralığı seçip Kayıtları getir.'
@@ -1266,13 +1340,6 @@ async function loadLive(): Promise<void> {
 
     refreshVisibility()
 
-    if (
-      !fittedLiveOnce
-      && aircraftLayer.getLayers().length > 0
-    ) {
-      fitVisibleAircraft()
-      fittedLiveOnce = true
-    }
   } catch (error) {
     if (version !== requestVersion) return
 
@@ -1377,6 +1444,10 @@ function changeView(next: ViewMode): void {
   clearAircraft()
 
   mode = next
+  $('#scope-switch').hidden = next !== 'live'
+  showAirports('', undefined)
+  activeRegion = ''
+  regionPicker.hidden = next !== 'live'
 
   tabLive.classList.toggle(
     'active',
@@ -1407,7 +1478,7 @@ function changeView(next: ViewMode): void {
   flightSearch.value = ''
 
   if (next === 'live') {
-    fittedLiveOnce = false
+    map.fitWorld({ animate: false })
     void loadLive()
   } else {
     status.textContent =
@@ -1613,56 +1684,42 @@ function addMapChatMessage(text: string, mine = false): void {
   mapChatMessages.scrollTop = mapChatMessages.scrollHeight
 }
 
-mapChatForm.addEventListener('submit', event => {
+const supportHistory: { question: string; answer: string }[] = []
+const supportSend = mapChatForm.querySelector<HTMLButtonElement>('button')!
+
+mapChatForm.addEventListener('submit', async event => {
   event.preventDefault()
-
   const question = mapChatInput.value.trim()
-  if (!question) return
+  if (!question || supportSend.disabled) return
 
+  supportSend.disabled = true
+  supportSend.textContent = 'Yanıtlanıyor…'
   addMapChatMessage(question, true)
   mapChatInput.value = ''
-
-  if (mode !== 'live') {
-    addMapChatMessage('Güncel uçakları aramak için Canlı Harita sekmesine geç.')
-    return
+  try {
+    const response = await fetch('http://127.0.0.1:43127/support', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, history: supportHistory }),
+      signal: AbortSignal.timeout(95000),
+    })
+    const result = await response.json()
+    if (!response.ok || typeof result.answer !== 'string' || !result.answer.trim()) {
+      throw new Error(result.error || 'Destek hattından yanıt alınamadı.')
+    }
+    addMapChatMessage(result.answer)
+    supportHistory.push({ question, answer: result.answer.slice(0, 2000) })
+    if (supportHistory.length > 3) supportHistory.shift()
+  } catch (error) {
+    addMapChatMessage(error instanceof Error && !(error instanceof TypeError)
+      ? error.message : 'Yerel Codex servisine ulaşılamadı.')
+  } finally {
+    supportSend.disabled = false
+    supportSend.textContent = 'Gönder'
+    if (mapChat.open) mapChatInput.focus()
   }
-
-  // “UAL860 nerede?” ve “Şu uçağı göster: UAL860” aynı kodu bulur.
-  const words = new Set(question.toUpperCase().match(/[A-Z0-9]+/g) ?? [])
-  const matches = Array.from(aircraft.values()).filter(({ flight }) => {
-    const callsign = flight.callsign?.trim().toUpperCase()
-    return isFresh(flight) && (
-      words.has(flight.icao24.toUpperCase()) ||
-      (callsign !== undefined && words.has(callsign))
-    )
-  })
-
-  if (matches.length === 0) {
-    addMapChatMessage(
-      'Güncel uçuşlarda eşleşme bulamadım. Tam çağrı kodunu veya ICAO24 kodunu yaz.'
-    )
-    return
-  }
-
-  if (matches.length > 1) {
-    const ids = matches.map(({ flight }) => flight.icao24).join(', ')
-    addMapChatMessage(`Birden fazla uçak eşleşti. Şu ICAO24 kodlarından birini yaz: ${ids}`)
-    return
-  }
-
-  const { flight } = matches[0]!
-  const name = flight.callsign?.trim() || flight.icao24
-  addMapChatMessage(
-    `${name} bulundu. Son konumu: ${flight.latitude.toFixed(4)}, ` +
-    `${flight.longitude.toFixed(4)}. Gözlem: ${formatTime(flight.positionUpdatedAtUtc)}.`
-  )
-
-  flightSearch.value = ''
-  map.setView([flight.latitude, flight.longitude], 9, { animate: false })
-  refreshVisibility()
-  mapChat.close()
-  void showHistory(flight)
 })
+
 const codexAsk = $<HTMLButtonElement>('#codex-ask')
 const codexAnswer = $<HTMLElement>('#codex-answer')
 type ChatTurn = { question: string; answer: string }
@@ -1675,7 +1732,7 @@ document.querySelector('#open-flight-chat')!.addEventListener('click', () => {
   if (!selectedIcao24) return
 
   const flight = aircraft.get(selectedIcao24)?.flight
-  chatTitle.textContent = `Destek · ${flight?.callsign?.trim() || selectedIcao24}`
+  chatTitle.textContent = `Uçuş Asistanı · ${flight?.callsign?.trim() || selectedIcao24}`
 
   chatDialog.showModal()
   renderFlightChat(selectedIcao24)
@@ -1732,7 +1789,6 @@ codexAsk.addEventListener('click', async () => {
       speed: point.groundSpeedMetersPerSecond ?? null, lat: point.latitude, lon: point.longitude }
   })
   codexAsk.disabled = true
-codexAsk.disabled = true
 const pendingBubble = document.createElement('div')
 pendingBubble.className = 'chat-bubble chat-mine'
 pendingBubble.textContent = question
@@ -1746,6 +1802,7 @@ codexQuestion.focus()
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
   question,
+  callsign: current.callsign?.trim() || current.icao24,
   mode,
   points,
   history: flightChats.get(`${mode}/${item.flight.icao24}`) ?? [],
@@ -1786,6 +1843,7 @@ window.setInterval(() => {
 // =====================================================
 // UYGULAMAYI BAŞLAT
 // =====================================================
-map.on('zoomend', refreshVisibility)
+map.on('moveend', refreshVisibility)
+refreshVisibility()
 void loadLive()
 void startLive()
