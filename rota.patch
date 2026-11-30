@@ -1,0 +1,71 @@
+--- a/frontend/src/main.ts
++++ b/frontend/src/main.ts
+@@ -114,6 +114,10 @@
+         </button>
+       </div>
+ 
++      <section aria-label="Uçuş rotası">
++        <strong>Çağrı koduna kayıtlı rota</strong>
++        <p id="flight-route" role="status"></p>
++      </section>
+       <div id="panel-content"></div>
+       <section aria-label="Codex uçuş analizi">
+         <label for="codex-question">Uçuş hakkında sorun</label>
+@@ -987,6 +991,49 @@
+ // GEÇMİŞ OTURUMLARI API'DEN AL
+ // =====================================================
+ 
++interface RouteAirport {
++  name?: string
++  iata_code?: string
++  icao_code?: string
++}
++
++function airportLabel(airport?: RouteAirport): string {
++  const code = airport?.iata_code || airport?.icao_code
++  return [airport?.name, code].filter(Boolean).join(' · ') || 'Bilinmiyor'
++}
++
++const routeCache = new Map<string, { text: string; expires: number }>()
++
++async function showRoute(flight: FlightObservation, version: number): Promise<void> {
++  const panel = $<HTMLElement>('#flight-route')
++  const callsign = flight.callsign?.trim().toUpperCase()
++  if (!callsign || !/^[A-Z0-9]{2,8}$/.test(callsign)) {
++    panel.textContent = 'Rota sorgusu için çağrı kodu bulunamadı.'
++    return
++  }
++  const cached = routeCache.get(callsign)
++  if (cached && cached.expires > Date.now()) {
++    panel.textContent = cached.text
++    return
++  }
++  panel.textContent = 'Rota aranıyor…'
++  try {
++    const response = await fetch('https://api.adsbdb.com/v0/callsign/' + callsign, {
++      signal: AbortSignal.timeout(8000),
++    })
++    if (!response.ok && response.status !== 404) throw new Error()
++    const data = response.ok ? await response.json() : null
++    const route = data?.response?.flightroute
++    const text = route?.origin || route?.destination
++      ? airportLabel(route.origin) + ' → ' + airportLabel(route.destination)
++      : 'Bu çağrı kodu için rota kaydı bulunamadı.'
++    routeCache.set(callsign, { text, expires: Date.now() + 600000 })
++    if (version === selectionVersion) panel.textContent = text
++  } catch {
++    if (version === selectionVersion) panel.textContent = 'Rota servisine ulaşılamadı.'
++  }
++}
++
+ async function showHistory(
+   flight: FlightObservation,
+ ): Promise<void> {
+@@ -998,6 +1045,7 @@
+   renderFlightPanel(flight)
+ 
+   const version = ++selectionVersion
++  void showRoute(flight, version)
+ 
+   historyLayer.clearLayers()
+   flightSessions.replaceChildren()

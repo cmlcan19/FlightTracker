@@ -1,0 +1,45 @@
+--- a/frontend/src/main.ts
++++ b/frontend/src/main.ts
+@@ -116,7 +116,12 @@
+ 
+       <div id="panel-content"></div>
+       <section aria-label="Codex uçuş analizi">
++        <label for="codex-question">Uçuş hakkında sorun</label>
++        <textarea id="codex-question" rows="3" maxlength="1200"
++          placeholder="Örneğin: Son iki ölçüm arasında ne değişti?"
++          style="width:100%;padding:10px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--edge);border-radius:7px;resize:vertical"></textarea>
+         <select id="codex-topic" aria-label="Codex için soru">
++          <option value="">Hazır soru seç (isteğe bağlı)</option>
+           <option value="summary">Uçuşu özetle</option>
+           <option value="altitude">Son 10 dakikada irtifa nasıl değişti?</option>
+           <option value="speed">Son 10 dakikada hız nasıl değişti?</option>
+@@ -1423,7 +1428,20 @@
+ const codexTopic = $<HTMLSelectElement>('#codex-topic')
+ const codexAnswer = $<HTMLElement>('#codex-answer')
+ 
++const codexQuestion = $<HTMLTextAreaElement>('#codex-question')
++codexTopic.addEventListener('change', () => {
++  if (codexTopic.value) codexQuestion.value = codexTopic.selectedOptions[0].text
++  codexTopic.value = ''
++  codexQuestion.focus()
++})
++
+ codexAsk.addEventListener('click', async () => {
++  const question = codexQuestion.value.trim()
++  if (!question) {
++    codexQuestion.focus()
++    codexAnswer.textContent = 'Bir soru yaz veya hazır sorulardan birini seç.'
++    return
++  }
+   const item = selectedIcao24 && aircraft.get(selectedIcao24)
+   if (!item) return
+   const version = selectionVersion
+@@ -1446,7 +1464,7 @@
+   try {
+     const response = await fetch('http://127.0.0.1:43127/flight', {
+       method: 'POST', headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ topic: codexTopic.value, mode, points }),
++      body: JSON.stringify({ question, mode, points }),
+       signal: AbortSignal.timeout(95000),
+     })
+     const result = await response.json()

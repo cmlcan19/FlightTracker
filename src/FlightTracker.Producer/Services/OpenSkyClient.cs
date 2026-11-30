@@ -22,7 +22,7 @@ public sealed class OpenSkyClient
         using var client = _httpClientFactory.CreateClient("OpenSky");
 
         const string requestPath =
-            "states/all?lamin=40.5&lomin=27.5&lamax=41.7&lomax=30.5";
+            "states/all";
 
         _logger.LogInformation("OpenSky isteği gönderiliyor...");
 
