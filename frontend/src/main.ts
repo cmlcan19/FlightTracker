@@ -86,9 +86,13 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <button id="scope-world" type="button" aria-pressed="true"><b>1</b> Dünya</button>
     <button id="scope-istanbul" type="button" aria-pressed="false"><b>2</b> İstanbul</button>
   </div>
+  <div id="hub-filters" role="group" aria-label="İstanbul havalimanı" hidden>
+    <button type="button" data-hub="IST"></button><button type="button" data-hub="SAW"></button>
+    <button type="button" data-hub="">İkisini göster</button>
+  </div>
   <section id="airport-counts" hidden aria-label="Havalimanı bazında uçuşlar">
     <strong></strong>
-    <table><thead><tr><th>Havalimanı</th><th>İstanbul’dan</th><th>İstanbul’a</th></tr></thead><tbody></tbody></table>
+    <table><thead><tr><th rowspan="2" scope="col">Havalimanı</th><th colspan="2">İstanbul’a</th><th colspan="2">İstanbul’dan</th></tr><tr><th scope="col">IST’ye</th><th scope="col">SAW’a</th><th scope="col">IST’den</th><th scope="col">SAW’dan</th></tr></thead><tbody></tbody></table>
   </section>
   <div class="search-bar">
       <label for="flight-search">Uçak ara</label>
@@ -123,6 +127,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     Konumlar yükleniyor...
   </div>
 
+  <p id="freshness"></p>
   <div id="live-status" role="status">
     Canlı bağlantı hazırlanıyor...
   </div>
@@ -168,6 +173,11 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   Canlı takip et
 </button>
       <div id="flight-sessions" hidden></div>
+      <section id="replay" hidden aria-label="Geçmiş uçuş oynatma">
+        <button id="replay-play" type="button">Oynat</button>
+        <input id="replay-time" type="range" min="0" aria-label="Kayıtlı konum">
+        <output id="replay-reading"></output>
+      </section>
     </aside>
   </div>
 
@@ -297,6 +307,19 @@ function positionTime(flight: FlightObservation): number {
   return Number.isFinite(time) ? time : -Infinity
 }
 
+let latestLivePosition = 0
+function updateFreshness(): void {
+  const label = $('#freshness')
+  label.hidden = mode !== 'live'
+  const seconds = Math.max(0, Math.floor((Date.now() - latestLivePosition) / 1000))
+  const delayed = latestLivePosition > 0 && seconds >= FRESH_MS / 1000
+  label.classList.toggle('delayed', delayed)
+  const age = seconds < 60 ? seconds + ' saniye' : Math.floor(seconds / 60) + ' dakika'
+  label.textContent = latestLivePosition
+    ? (delayed ? 'Veri gecikiyor · ' : '') + 'Son konum ' + age + ' önce'
+    : 'Henüz konum alınmadı'
+}
+window.setInterval(updateFreshness, 1000)
 function isFresh(flight: FlightObservation): boolean {
   const age = Date.now() - positionTime(flight)
 
@@ -536,6 +559,7 @@ function clearSelection(): void {
   followingSelected = false
   selectionVersion++
 
+  stopReplay()
   historyLayer.clearLayers()
   clearLiveTrail()
   activeSessions = []
@@ -610,11 +634,35 @@ function scheduleVisibilityRefresh(): void {
 type RegionGroup = { center: L.LatLngTuple; points: L.LatLngTuple[] }
 let istanbulView = false
 let worldCamera: { center: L.LatLng, zoom: number, region: string } | undefined
+let hubFilter = ''
+let expandedRoute = ''
+const hubFilters = $('#hub-filters')
+hubFilters.addEventListener('click', event => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('button[data-hub]')
+  if (!button) return
+  hubFilter = button.dataset.hub ?? ''
+  expandedRoute = ''
+  clearSelection()
+  refreshVisibility()
+})
+$('#airport-counts').addEventListener('click', event => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('button')
+  if (button?.dataset.routeKey) {
+    expandedRoute = expandedRoute === button.dataset.routeKey ? '' : button.dataset.routeKey
+    refreshVisibility()
+  } else if (button?.dataset.aircraft) {
+    const item = aircraft.get(button.dataset.aircraft)
+    if (!item || !isFresh(item.flight)) { refreshVisibility(); return }
+    map.setView([item.flight.latitude, item.flight.longitude], 9, { animate: false })
+    void showHistory(item.flight, false)
+  }
+})
 const worldButton = $<HTMLButtonElement>('#scope-world')
 const istanbulButton = $<HTMLButtonElement>('#scope-istanbul')
 function switchScope(next: boolean): void {
   if (mode !== 'live' || istanbulView === next) return
   if (next) worldCamera = { center: map.getCenter(), zoom: map.getZoom(), region: activeRegion }
+  expandedRoute = ''
   istanbulView = next
   worldButton.setAttribute('aria-pressed', String(!next))
   istanbulButton.setAttribute('aria-pressed', String(next))
@@ -642,6 +690,7 @@ regionControl.onAdd = () => {
 regionControl.addTo(map)
 
 function openRegion(name: string): void {
+  expandedRoute = ''
   activeRegion = name
   regionPicker.value = name
   clearSelection()
@@ -713,6 +762,7 @@ function refreshVisibility(): void {
     ? matched.slice(0, MAX_ARCHIVE_MARKERS)
     : matched
 
+  const totals: Record<string, { inbound: number; outbound: number }> = { IST: { inbound: 0, outbound: 0 }, SAW: { inbound: 0, outbound: 0 } }
   const airportCounts = new Map<string, AirportCount>()
   let liveCount = 0
   const visibleSet = new Set<AircraftItem>()
@@ -730,10 +780,14 @@ function refreshVisibility(): void {
     const { latitude, longitude } = item.flight
     const route = istanbulView ? istanbulRoute(item.flight.callsign) : null
     if (istanbulView && !route) continue
+    if (route) {
+      totals[route.hub][route.outbound ? 'outbound' : 'inbound']++
+      if (hubFilter && hubFilter !== route.hub) continue
+    }
     liveCount++
     const sector = route ? undefined : flightRegion(latitude, longitude)
     const name = route ? route.continent.name : sector![0]
-    if (route && name === activeRegion) countAirport(airportCounts, route)
+    if (route && name === activeRegion) countAirport(airportCounts, route, item.flight)
     let group = regionGroups.get(name)
     if (!group && sector) {
       const [, south, west, north, east] = sector
@@ -758,7 +812,15 @@ function refreshVisibility(): void {
     regionPicker.setAttribute('aria-label', istanbulView ? 'Kıta' : 'Uçuş bölgesi')
     regionPicker.value = activeRegion
   }
-  showAirports(mode === 'live' && istanbulView ? activeRegion : '', airportCounts)
+  hubFilters.hidden = mode !== 'live' || !istanbulView
+  if (!hubFilters.hidden) {
+    for (const button of hubFilters.querySelectorAll<HTMLButtonElement>('button')) {
+      const code = button.dataset.hub!
+      button.setAttribute('aria-pressed', String(code === hubFilter))
+      if (code) button.textContent = `${code} · ${totals[code].inbound} gelen · ${totals[code].outbound} giden`
+    }
+  }
+  showAirports(mode === 'live' && istanbulView ? activeRegion : '', airportCounts, expandedRoute)
   refreshRegionMarkers(overview)
 
   for (const item of aircraft.values()) {
@@ -789,7 +851,7 @@ function refreshVisibility(): void {
             activeRegion
         ? `${activeRegion} · ${regionGroups.get(activeRegion)?.points.length ?? 0} güncel uçak · Son 10 dakika`
         : `${count} güncel uçak · ${regionGroups.size} ${istanbulView ? 'kıta' : 'bölge'} · Son 10 dakika`
-    if (istanbulView) status.textContent += ' · IST + SAW · Kayıtlı çağrı kodu rotası'
+    if (istanbulView) status.textContent += ' · ' + (hubFilter || 'IST + SAW') + ' · Kayıtlı çağrı kodu rotası'
   } else if (!archiveLoaded) {
     status.textContent =
       'Geçmiş kayıtları görmek için tarih aralığı seçip Kayıtları getir.'
@@ -831,6 +893,10 @@ function upsertFlight(flight: FlightObservation): void {
     return
   }
 
+  if (mode === 'live') {
+    const timestamp = positionTime(flight)
+    if (timestamp <= Date.now() + 60000) latestLivePosition = Math.max(latestLivePosition, timestamp)
+  }
   if (mode === 'live' && !isFresh(flight)) {
     return
   }
@@ -1006,11 +1072,63 @@ followAircraft.setAttribute(
 // GEÇMİŞ UÇUŞ ROTASINI ÇİZ
 // =====================================================
 
+const replay = $('#replay')
+const replayPlay = $<HTMLButtonElement>('#replay-play')
+const replayTime = $<HTMLInputElement>('#replay-time')
+let replaySamples: FlightObservation[] = []
+let replayMarker: L.Marker | undefined
+let replayTimer: number | undefined
+
+function pauseReplay(): void {
+  window.clearInterval(replayTimer)
+  replayTimer = undefined
+  replayPlay.textContent = 'Oynat'
+}
+function stopReplay(): void {
+  pauseReplay()
+  replayMarker?.remove()
+  replayMarker = undefined
+  replaySamples = []
+  replay.hidden = true
+}
+function prepareReplay(points: FlightObservation[]): void {
+  replaySamples = points.filter(p => Number.isFinite(positionTime(p)))
+  replay.hidden = replaySamples.length === 0
+  replayTime.max = String(Math.max(0, replaySamples.length - 1))
+  replayTime.value = '0'
+  replayPlay.disabled = replaySamples.length < 2
+  replayTime.disabled = replayPlay.disabled
+  if (replaySamples.length) $('#replay-reading').textContent = formatTime(replaySamples[0].positionUpdatedAtUtc) + ' · ' + flightInfo(replaySamples[0])
+}
+function renderReplayPoint(): void {
+  const point = replaySamples[Number(replayTime.value)]
+  if (!point) return
+  const coords: L.LatLngTuple = [point.latitude, point.longitude]
+  const icon = createAircraftIcon(point, false)
+  if (replayMarker) replayMarker.setLatLng(coords).setIcon(icon)
+  else replayMarker = L.marker(coords, { icon, interactive: false, zIndexOffset: 1200 }).addTo(map)
+  if (!map.getBounds().contains(coords)) map.panTo(coords, { animate: false })
+  $('#replay-reading').textContent = formatTime(point.positionUpdatedAtUtc) + ' · ' + flightInfo(point)
+}
+replayTime.oninput = () => { pauseReplay(); renderReplayPoint() }
+replayPlay.onclick = () => {
+  if (replayTimer !== undefined) { pauseReplay(); return }
+  if (replayTime.value === replayTime.max) replayTime.value = '0'
+  renderReplayPoint()
+  replayPlay.textContent = 'Duraklat'
+  replayTimer = window.setInterval(() => {
+    replayTime.stepUp()
+    renderReplayPoint()
+    if (replayTime.value === replayTime.max) pauseReplay()
+  }, 1000)
+}
+
 function drawFlightSession(
   session: FlightSession,
+  fit = true,
 ): void {
+  stopReplay()
   historyLayer.clearLayers()
-
   const observations = session.observations
     .filter(hasPosition)
     .slice()
@@ -1082,9 +1200,10 @@ function drawFlightSession(
     }).addTo(historyLayer)
   }
 
-  if (points.length === 1) {
+  prepareReplay(observations)
+  if (fit && points.length === 1) {
     map.setView(points[0], 11)
-  } else {
+  } else if (fit) {
     map.fitBounds(
       L.latLngBounds(points),
       {
@@ -1114,6 +1233,7 @@ function renderFlightSessions(
   sessions: FlightSession[],
   version: number,
   selectedFlight: FlightObservation,
+  fit = true,
 ): void {
   flightSessions.replaceChildren()
 
@@ -1170,7 +1290,7 @@ function renderFlightSessions(
   flightSessions.append(label, select)
   flightSessions.hidden = false
 
-  drawFlightSession(sessions[initialIndex])
+  drawFlightSession(sessions[initialIndex], fit)
 }
 
 // =====================================================
@@ -1222,6 +1342,7 @@ async function showRoute(flight: FlightObservation, version: number): Promise<vo
 
 async function showHistory(
   flight: FlightObservation,
+  fit = true,
 ): Promise<void> {
   resetCodexPanel()
   selectMarker(flight.icao24)
@@ -1234,6 +1355,7 @@ async function showHistory(
   const version = ++selectionVersion
   void showRoute(flight, version)
 
+  stopReplay()
   historyLayer.clearLayers()
   flightSessions.replaceChildren()
   flightSessions.hidden = true
@@ -1272,6 +1394,7 @@ async function showHistory(
       sessions,
       version,
       flight,
+      fit,
     )
   } catch (error) {
     if (version !== selectionVersion) return
@@ -1444,6 +1567,9 @@ function changeView(next: ViewMode): void {
   clearAircraft()
 
   mode = next
+  expandedRoute = ''
+  hubFilters.hidden = next !== 'live' || !istanbulView
+  updateFreshness()
   $('#scope-switch').hidden = next !== 'live'
   showAirports('', undefined)
   activeRegion = ''
@@ -1638,6 +1764,7 @@ followAircraft.addEventListener('click', () => {
   selectionVersion++
 
   // Canlı takibe geçerken geçmiş rota çizimini gizle.
+  stopReplay()
   historyLayer.clearLayers()
   seedLiveTrail(selected.flight)
 

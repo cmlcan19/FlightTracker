@@ -17,41 +17,71 @@ export function istanbulRoute(callsign: string | null) {
   const [origin, destination] = routes[key]
   const outbound = origin === 'LTFM' || origin === 'LTFJ'
   const airport = routeAirports.get(outbound ? destination : origin)
-  return airport ? { ...airport, outbound } : null
+  const hub = outbound ? origin : destination
+  if (hub !== 'LTFM' && hub !== 'LTFJ') return null
+  return airport ? { ...airport, outbound, hub: hub === 'LTFM' ? 'IST' : 'SAW' } : null
 }
 
-export type AirportCount = { name: string, displayCode: string, inbound: number, outbound: number }
-export function countAirport(airportCounts: Map<string, AirportCount>, route: NonNullable<ReturnType<typeof istanbulRoute>>) {
-  const { icao, name, displayCode, outbound } = route
+const columns = ['IST/inbound', 'SAW/inbound', 'IST/outbound', 'SAW/outbound'] as const
+type RouteColumn = typeof columns[number]
+type FlightLink = { icao24: string, callsign: string | null }
+export type AirportCount = { name: string, displayCode: string, key: string, total: number, flights: Record<RouteColumn, FlightLink[]> }
+export function countAirport(airportCounts: Map<string, AirportCount>, route: NonNullable<ReturnType<typeof istanbulRoute>>, flight: FlightLink) {
+  const { icao, name, displayCode, outbound, hub } = route
   let row = airportCounts.get(icao)
   if (!row) {
-    row = { name, displayCode, inbound: 0, outbound: 0 }
+    row = { name, displayCode, key: icao, total: 0, flights: { 'IST/inbound': [], 'SAW/inbound': [], 'IST/outbound': [], 'SAW/outbound': [] } }
     airportCounts.set(icao, row)
   }
-  if (outbound) row.outbound++
-  else row.inbound++
+  const column: RouteColumn = `${hub === 'IST' ? 'IST' : 'SAW'}/${outbound ? 'outbound' : 'inbound'}`
+  row.flights[column].push({ icao24: flight.icao24, callsign: flight.callsign })
+  row.total++
 }
 
-export function showAirports(region: string, airportCounts: Map<string, AirportCount> | undefined) {
+export function showAirports(region: string, airportCounts: Map<string, AirportCount> | undefined, selected = '') {
   const panel = document.querySelector<HTMLElement>('#airport-counts')!
   panel.hidden = !region
   if (!region) return
   panel.querySelector('strong')!.textContent = region
   const body = panel.querySelector('tbody')!
   const rows = [...(airportCounts?.values() ?? [])].sort((a,b) =>
-    b.inbound + b.outbound - a.inbound - a.outbound || a.name.localeCompare(b.name, 'tr'))
-  const signature = JSON.stringify(rows)
+    b.total - a.total || a.name.localeCompare(b.name, 'tr'))
+  const signature = selected + JSON.stringify(rows)
   if (body.dataset.rows === signature) return
   body.dataset.rows = signature
   body.replaceChildren()
   if (!rows.length) {
     const cell = body.insertRow().insertCell()
-    cell.colSpan = 3
+    cell.colSpan = 5
     cell.textContent = 'Eşleşen güncel uçuş yok.'
   }
   for (const row of rows) {
     const tr = body.insertRow()
-    for (const value of [row.displayCode + ' · ' + row.name, row.outbound, row.inbound])
-      tr.insertCell().textContent = String(value)
+    tr.insertCell().textContent = row.displayCode + ' · ' + row.name
+    for (const column of columns) {
+      const cell = tr.insertCell()
+      const flights = row.flights[column]
+      if (!flights.length) { cell.textContent = '0'; continue }
+      const button = document.createElement('button')
+      const key = row.key + '/' + column
+      button.dataset.routeKey = key
+      button.setAttribute('aria-expanded', String(key === selected))
+      const [hub, direction] = column.split('/')
+      const fromTo = direction === 'outbound' ? hub + ' → ' + row.displayCode : row.displayCode + ' → ' + hub
+      button.setAttribute('aria-label', fromTo + ' · ' + flights.length + ' uçuş')
+      button.textContent = String(flights.length)
+      cell.append(button)
+    }
+    for (const column of columns) {
+      if (selected !== row.key + '/' + column || !row.flights[column].length) continue
+      const cell = body.insertRow().insertCell()
+      cell.colSpan = 5
+      for (const flight of row.flights[column]) {
+        const button = document.createElement('button')
+        button.dataset.aircraft = flight.icao24
+        button.textContent = flight.callsign?.trim() || flight.icao24
+        cell.append(button)
+      }
+    }
   }
 }

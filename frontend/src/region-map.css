@@ -17,3 +17,15 @@
 #airport-counts table { width:100%;border-collapse:collapse;font-size:12px; }
 #airport-counts th,#airport-counts td { text-align:right;padding:5px 3px;border-bottom:1px solid var(--edge); }
 #airport-counts th:first-child,#airport-counts td:first-child { text-align:left; }
+#hub-filters {display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px}
+#hub-filters button,#airport-counts button {font-size:12px;padding:4px 7px}
+#hub-filters [aria-pressed=true],#airport-counts [aria-expanded=true] {background:var(--mint);color:#092522}
+#airport-counts button[data-aircraft] {margin:2px}
+#freshness {font-size:13px;color:var(--muted)}
+#freshness.delayed {color:#ffc56c}
+#replay {margin-top:12px;display:grid;gap:8px}
+#replay output {font-size:13px}
+
+#airport-counts thead th { text-align: center; }
+#airport-counts thead th[rowspan] { text-align: left; }
+#airport-counts td:first-child { overflow-wrap: anywhere; }
