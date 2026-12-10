@@ -4,7 +4,6 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UserSecretsId>dotnet-FlightTracker.Consumer-1dfc791c-99ae-4db0-a2bc-2e6e5c092f2e</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

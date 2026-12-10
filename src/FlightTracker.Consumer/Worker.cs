@@ -9,6 +9,8 @@ namespace FlightTracker.Consumer;
 
 public class Worker : BackgroundService
 {
+    private const int MaxTransientRetries = 6;
+
     private readonly ILogger<Worker> _logger;
     private readonly FlightObservationRepository _repository;
     private readonly ConsumerConfig _config;
@@ -80,31 +82,40 @@ public class Worker : BackgroundService
                 }
                 catch (JsonException ex)
                 {
-                    await dlqPublisher.PublishAsync(
-                        result,
-                        ex,
-                        stoppingToken);
-
-                    consumer.Commit(result);
-
-                    _logger.LogWarning(
-                        "Mesaj DLQ'ya gonderildi | Topic: {Topic} | Partition: {Partition} | Offset: {Offset}",
-                        result.Topic,
-                        result.Partition.Value,
-                        result.Offset.Value);
+                    await SendToDeadLetterAsync(
+                        consumer, dlqPublisher, result, ex.Message, stoppingToken);
 
                     continue;
                 }
-                // Veritabanına başarıyla yazılmadan
-                // Kafka offset'i kaydedilmez.
-                var inserted = await SaveWithRetryAsync(
-                    flight,
-                    result,
-                    stoppingToken);
+
+                bool inserted;
+
+                try
+                {
+                    // Veritabanına başarıyla yazılmadan
+                    // Kafka offset'i kaydedilmez.
+                    inserted = await SaveWithRetryAsync(
+                        flight,
+                        result,
+                        stoppingToken);
+                }
+                catch (PostgresException ex) when (IsPermanentDataError(ex))
+                {
+                    // Aynı mesaj her denemede aynı kısıta takılır.
+                    // DLQ'ya alıp ilerlemezsek hat kalıcı olarak durur.
+                    await SendToDeadLetterAsync(
+                        consumer,
+                        dlqPublisher,
+                        result,
+                        $"PostgreSQL {ex.SqlState}: {ex.MessageText}",
+                        stoppingToken);
+
+                    continue;
+                }
 
                 consumer.Commit(result);
 
-                _logger.LogInformation(
+                _logger.LogDebug(
                     "PostgreSQL: {Result} | Uçak: {Icao24} | Partition: {Partition} | Offset: {Offset}",
                     inserted ? "Kaydedildi" : "Zaten kayıtlı",
                     flight.Icao24,
@@ -116,14 +127,6 @@ public class Worker : BackgroundService
             when (stoppingToken.IsCancellationRequested)
         {
             _logger.LogInformation("Consumer durduruldu.");
-        }
-        catch (JsonException ex)
-        {
-            _logger.LogError(
-                ex,
-                "Geçersiz Kafka mesajı. Offset atlanmadı.");
-
-            throw;
         }
         catch (NpgsqlException ex)
         {
@@ -147,6 +150,35 @@ public class Worker : BackgroundService
         }
     }
 
+    // SQLSTATE 22xxx: veri hatası (ör. değer çok uzun, aralık dışı),
+    // 23xxx: bütünlük kısıtı ihlali (ör. CHECK, NOT NULL).
+    // Bunlar tekrar denemeyle düzelmez.
+    public static bool IsPermanentDataError(PostgresException ex) =>
+        ex.SqlState.StartsWith("22", StringComparison.Ordinal) ||
+        ex.SqlState.StartsWith("23", StringComparison.Ordinal);
+
+    private async Task SendToDeadLetterAsync(
+        IConsumer<string, string> consumer,
+        DeadLetterPublisher dlqPublisher,
+        ConsumeResult<string, string> result,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        await dlqPublisher.PublishAsync(
+            result,
+            reason,
+            cancellationToken);
+
+        consumer.Commit(result);
+
+        _logger.LogWarning(
+            "Mesaj DLQ'ya gönderildi | Topic: {Topic} | Partition: {Partition} | Offset: {Offset} | Sebep: {Reason}",
+            result.Topic,
+            result.Partition.Value,
+            result.Offset.Value,
+            reason);
+    }
+
     private async Task<bool> SaveWithRetryAsync(
         FlightObservation flight,
         ConsumeResult<string, string> result,
@@ -167,7 +199,7 @@ public class Worker : BackgroundService
             }
             catch (NpgsqlException ex)
                 when (ex.IsTransient
-                    && attempt < 6
+                    && attempt < MaxTransientRetries
                     && !cancellationToken.IsCancellationRequested)
             {
                 attempt++;
@@ -178,8 +210,9 @@ public class Worker : BackgroundService
 
                 _logger.LogWarning(
                     ex,
-                    "Geçici PostgreSQL hatası. Deneme: {Attempt}/6. {Seconds} saniye beklenecek.",
+                    "Geçici PostgreSQL hatası. Deneme: {Attempt}/{Max}. {Seconds} saniye beklenecek.",
                     attempt,
+                    MaxTransientRetries,
                     seconds);
 
                 await Task.Delay(

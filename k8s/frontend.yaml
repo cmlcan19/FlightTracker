@@ -1,4 +1,4 @@
-﻿apiVersion: v1
+apiVersion: v1
 kind: ConfigMap
 metadata:
   name: frontend-nginx
@@ -23,6 +23,13 @@ data:
 
         location / {
             try_files $uri $uri/ /index.html;
+        }
+
+        location /assistant/ {
+            client_max_body_size 16k;
+            proxy_pass http://assistant:43127/;
+            proxy_set_header Host $http_host;
+            proxy_read_timeout 85s;
         }
 
         location /api/ {

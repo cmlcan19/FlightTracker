@@ -76,6 +76,7 @@ services:
       Kafka__BootstrapServers: kafka:29092
       Kafka__Topic: flight-observations
       Kafka__GroupId: flighttracker-postgres-consumer-v2
+      Retention__Days: ${RETENTION_DAYS:-30}
       ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=flighttracker;Username=flighttracker;Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_gerekli}"
     depends_on:
       kafka-init:
@@ -94,6 +95,7 @@ services:
     command: ["dotnet", "FlightTracker.Api.dll"]
     ports:
       - "127.0.0.1:5050:8080"
+    networks: [default, assistant_net]
     environment:
       ASPNETCORE_HTTP_PORTS: "8080"
       Kafka__BootstrapServers: kafka:29092
@@ -118,6 +120,11 @@ services:
     environment:
       Kafka__BootstrapServers: kafka:29092
       Kafka__Topic: flight-observations
+      # OpenSky hesabı: https://opensky-network.org → Account sayfası → API client.
+      # Boş bırakılırsa anonim kota kullanılır (günde 400 kredi).
+      OpenSky__ClientId: ${OPENSKY_CLIENT_ID:-}
+      OpenSky__ClientSecret: ${OPENSKY_CLIENT_SECRET:-}
+      OpenSky__PollIntervalSeconds: ${OPENSKY_POLL_INTERVAL_SECONDS:-240}
     depends_on:
       kafka-init:
         condition: service_completed_successfully
@@ -127,17 +134,40 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  assistant:
+    image: flighttracker-assistant:local
+    networks: [assistant_net]
+    build:
+      context: .
+      dockerfile: Dockerfile.assistant
+    environment:
+      FLIGHT_ASSISTANT_BIND: "0.0.0.0"
+      FLIGHT_API_URL: http://api:8080
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
   frontend:
     image: flighttracker-frontend:local
+    networks: [assistant_net]
     build:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:80:80"
     depends_on:
+      assistant:
+        condition: service_started
       api:
         condition: service_started
     restart: unless-stopped
+
+networks:
+  assistant_net:
 
 volumes:
   kafka_data:

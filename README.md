@@ -2,11 +2,11 @@
 
 A containerized flight-tracking application built with **C# / .NET 10**, **Apache Kafka**, **PostgreSQL**, **SignalR**, **Leaflet**, and **Docker Compose**. It ingests aircraft observations from the OpenSky Network API, stores historical observations, and presents recent aircraft positions on an interactive map.
 
-> **Project scope:** This repository currently uses Docker Compose. A Kubernetes migration is intentionally **out of scope for this version**.
+Docker Compose runs the local stack. Kubernetes manifests in k8s/ support an existing cluster and persistent PostgreSQL setup.
 
 ## Features
 
-- Retrieve aircraft state observations from OpenSky at a configured polling interval (currently **240 seconds**).
+- Retrieve aircraft state observations from OpenSky at a configured polling interval (default **240 seconds**, which needs OpenSky API credentials; see [OpenSky quota](#opensky-quota)).
 - Publish observations to the `flight-observations` Kafka topic.
 - Store flight observations in PostgreSQL with source Kafka topic, partition, and offset metadata.
 - Prevent duplicate database inserts for the same Kafka record using a unique index and `ON CONFLICT DO NOTHING`.
@@ -29,6 +29,9 @@ flowchart LR
     A -->|HTTP API / SignalR| N[Nginx]
     N --> UI[TypeScript + Leaflet frontend]
     C -->|invalid messages| DLQ[(flight-observations-dlq)]
+    N -->|/assistant/| S[Node.js assistant]
+    S -->|Validated read queries| A
+    S -->|Tool selection| O[Ollama Qwen 2.5 3B]
 ```
 
 **Processing order:** The consumer writes a valid observation to PostgreSQL before committing its Kafka offset. When parsing fails, it publishes a dead-letter message before committing the original offset. Consequently, processing is **at least once**; duplicate DLQ deliveries remain possible if a crash happens between DLQ publishing and the source-offset commit.
@@ -44,35 +47,34 @@ flowchart LR
 | Live updates | ASP.NET Core SignalR |
 | Frontend | TypeScript, Vite, Leaflet |
 | Reverse proxy | Nginx |
-| Orchestration | Docker Compose |
-| Tests | xUnit, PowerShell smoke test |
+| Orchestration | Docker Compose, Kubernetes |
+| Tests | xUnit, Node.js test runner, PowerShell smoke test |
 
 ## Repository structure
 
 ```text
 FlightTracker/
 ├── compose.yaml
-├── Dockerfile.dotnet
-├── .dockerignore
+├── Dockerfile.dotnet               # Producer, Consumer and API image (PROJECT build arg)
+├── Dockerfile.assistant            # Node.js LLM assistant image
 ├── .env.example
 ├── FlightTracker.slnx
 ├── FlightTracker_smoke_test.ps1
-├── database/
-│   └── init/001_schema.sql
-├── frontend/
+├── database/init/                  # 001 schema, 002-003 indexes
+├── frontend/                       # TypeScript + Vite + Leaflet, served by Nginx
 │   ├── Dockerfile
 │   ├── nginx.conf
-│   ├── index.html
-│   ├── vite.config.ts
-│   └── src/
-│       ├── main.ts
-│       └── style.css
+│   └── src/                        # main.ts, istanbul-map.ts, flight-regions.ts, istanbul-routes.json
+├── k8s/                            # Kubernetes manifests
 ├── src/
-│   ├── FlightTracker.Producer/
-│   ├── FlightTracker.Consumer/
-│   └── FlightTracker.Api/
-└── tests/
-    └── FlightTracker.Tests/
+│   ├── FlightTracker.Producer/     # OpenSky -> Kafka
+│   ├── FlightTracker.Consumer/     # Kafka -> PostgreSQL (+ DLQ)
+│   └── FlightTracker.Api/          # HTTP API + SignalR live stream
+├── tests/FlightTracker.Tests/      # xUnit tests
+└── tools/
+    ├── flight-assistant.mjs        # Assistant HTTP server (Ollama tool calling)
+    ├── flight-assistant.test.mjs
+    └── assistant/                  # Tool definitions, routes, formatting, memory
 ```
 
 ## Prerequisites
@@ -114,18 +116,14 @@ FlightTracker/
    docker compose ps
    ```
 
-4. Ensure the dead-letter topic exists. Run this once after Kafka is healthy (it is safe to repeat because of `--if-not-exists`):
+   The `kafka-init` service creates the `flight-observations` and `flight-observations-dlq` topics automatically.
 
-   ```bash
-   docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic flight-observations-dlq --partitions 1 --replication-factor 1
-   ```
-
-5. Open the app:
+4. Open the app:
 
    - Frontend: `http://localhost/`
    - Direct API: `http://localhost:5050/`
 
-The Compose configuration binds frontend port **80** and direct API port **5050** on the local machine. The frontend's Nginx proxy forwards `/api/` and `/hubs/` requests to the API service.
+The Compose configuration binds frontend port **80** and direct API port **5050** on the local machine. The frontend's Nginx proxy forwards /api/ and /hubs/ to the API service and /assistant/ to the assistant service.
 
 > **Data persistence:** The database uses persistent Docker storage. Do not run `docker compose down -v` unless you intentionally want to delete volume data. PostgreSQL initialization scripts are generally applied on first database initialization, not on each container restart.
 
@@ -148,6 +146,81 @@ Invoke-RestMethod 'http://localhost:5050/api/flights/4bc8ce/sessions?limit=500'
 Invoke-RestMethod 'http://localhost:5050/api/flights/archive?fromUtc=2026-10-13T21%3A00%3A00Z&toUtc=2026-10-14T21%3A00%3A00Z&limit=1000'
 ```
 
+## Flight assistant
+
+Support and Flight Assistant use a local Ollama model (default qwen2.5:3b, set OLLAMA_MODEL to change it). The browser calls the same-origin /assistant/support or /assistant/flight proxy. Each turn has two model steps. First the model picks up to three tools; the Node service validates every call against an allowlist and queries the API. Then the model writes a short answer from the returned facts. Every number in that answer must appear in the facts (or the question); otherwise, or if the model fails, the service falls back to a fixed template answer. Source and last-observation lines are always added by the service, not the model. PostgreSQL aggregates historical data and returns at most ten historical example observations per query. For selected aircraft, the browser submits up to twenty sample timestamps and the API retrieves their stored observations.
+
+| Tool | Purpose |
+| --- | --- |
+| getFlightTrackerHelp | Explain map, archive, assistant, and data-source features |
+| getFlightStatistics | Count current aircraft by ground status in the ten-minute position window |
+| getFlightByCallsign | Return current observations for a normalized ICAO callsign |
+| getIstanbulFlights | Count current airborne aircraft by IST/SAW and estimated direction, with optional airport, city, country, or continent filters |
+| getFlightHistory | Query daily range totals, optionally including up to ten recent matching observations |
+| compareFlightPeriods | Compare two dates or two date ranges with the same filters |
+| getSelectedFlightMeasurements | Summarize altitude, ground speed, or approximate position from the selected aircraft's stored samples |
+
+The last three successful turns are held for up to 30 minutes of inactivity, with a cap of 256 histories in each process. The browser creates a random identifier per page load. Support and Flight Assistant use separate server-side histories. Flight Assistant further scopes history by aircraft and live/archive view. Restarts clear the history. Model requests run one at a time (FLIGHT_ASSISTANT_CONCURRENCY); up to eight more wait in a queue (FLIGHT_ASSISTANT_QUEUE) for at most 20 seconds before the service answers 429. OLLAMA_KEEP_ALIVE (default 30m) keeps the model loaded between questions. GET /healthz reports that the service is running; GET /readyz also checks that Ollama is reachable and the model is pulled. The model has a 4096-token context and a 384-token output budget.
+
+### API endpoints
+
+| Endpoint | Input or output |
+| --- | --- |
+| GET /api/flights/statistics/current | Current total, airborne, on ground, unknown, and latest position time |
+| GET /api/flights/by-callsign/{callsign} | Up to ten matching recent aircraft observations |
+| POST /api/flights/statistics/istanbul | Counts distinct airborne aircraft for four static callsign lists: istArrivals, istDepartures, sawArrivals, and sawDepartures |
+| POST /api/flights/statistics/range | Required from and to as YYYY-MM-DD. Optional callsign, icao24, routeCallsigns, and includeHistory |
+| POST /api/flights/statistics/compare | JSON body with first and second range objects. Returns both sets of metrics |
+| POST /api/flights/{icao24}/samples | JSON array of up to twenty Unix-millisecond position timestamps |
+
+Dates are inclusive calendar dates in Europe/Istanbul, up to 31 days per range. The database uses an exclusive UTC upper bound at the next local midnight. Aggregate output distinguishes observation rows, distinct ICAO24 aircraft, distinct non-empty normalized callsigns, and estimated sessions. A new session starts after a gap over 15 minutes or a change between known callsigns. Sessions are split inside each queried window before applying callsign and route filters. Unobserved activity and activity outside the window remain unknown. The legacy archive endpoint retains its 1,000-row limit.
+
+Airport filters use the checked-in Istanbul route file, whose routes map callsigns to ordered ICAO pairs. The Node service resolves static filters to a parameterized routeCallsigns list for historical queries. The first airport filter identifies IST/LTFM or SAW/LTFJ. City, country, other airport, and region identify the opposite endpoint. Region codes are EU, AS, AF, NA, SA, OC, and AN. São Paulo, country ISO codes such as TR, and airport codes such as AMS are examples of supported values when matching metadata exists. An empty routeCallsigns array matches no observations.
+
+Airport geography comes from the [OurAirports open dataset](https://ourairports.com/data/). The checked-in snapshot contains airport coordinates, municipality, and country for matched ICAO codes. Position descriptions use the nearest included airport within 25 km when one is available. Otherwise the assistant shows coordinates and reports the lack of nearby place data. FLIGHT_AIRPORT_DATA can point to a vetted JSON replacement with ICAO keys and city, country, lat, and lon fields. Route direction and session counts are observational estimates. Flight operations, landing, takeoff, diversion, and safety decisions require verified operational sources.
+
+### Running the assistant
+
+For host development, run these commands in separate shells from the repository root after the API is available on port 5050.
+
+    ollama pull qwen2.5:3b
+    node tools/flight-assistant.mjs
+    npm.cmd --prefix frontend run dev
+
+Host defaults are OLLAMA_URL=http://127.0.0.1:11434, OLLAMA_MODEL=qwen2.5:3b, and FLIGHT_API_URL=http://127.0.0.1:5050. FLIGHT_ASSISTANT_BIND and FLIGHT_ASSISTANT_PORT default to 127.0.0.1 and 43127. FLIGHT_ASSISTANT_ORIGINS adds allowed origins for direct loopback use.
+
+Compose connects to the existing Ollama server at http://host.docker.internal:11434 by default. Set OLLAMA_URL in .env for an address reachable from the assistant container. Configure the existing Ollama listener and host firewall if loopback-only binding prevents container access. Keep Ollama on the GPU-enabled host and restrict its listener to trusted network paths. The assistant container does not require GPU access or database credentials.
+
+    docker compose config --quiet
+    docker compose up -d --build api assistant frontend
+
+The position timestamp index is installed automatically on new Compose databases. For an existing database, apply the following optional performance change outside a transaction. It creates an index without removing data.
+
+    Get-Content database/init/002_position_time_index.sql | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U flighttracker -d flighttracker
+
+### Kubernetes
+
+Build and load or publish Dockerfile.dotnet (for the Producer, Consumer and API projects), Dockerfile.assistant and frontend/Dockerfile, then update the image references for the target cluster. Create the namespace, the database secret and the PostgreSQL init scripts before applying the manifests:
+
+    kubectl create namespace flighttracker
+    kubectl -n flighttracker create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD=<choose-a-password>
+    kubectl -n flighttracker create configmap postgres-init --from-file=database/init/
+    # Optional, recommended (see "OpenSky quota" below):
+    kubectl -n flighttracker create secret generic opensky-secret --from-literal=OPENSKY_CLIENT_ID=<id> --from-literal=OPENSKY_CLIENT_SECRET=<secret>
+    kubectl apply -f k8s/
+
+The `kafka-init` Job in k8s/kafka.yaml creates both topics. Configure assistant-config with an Ollama URL reachable from the pod. The supplied network policy permits traffic to the API and to an Ollama pod labeled app=ollama in the flighttracker namespace. Adapt the policy for an explicitly authorized external Ollama address or for the cluster's DNS labels. The assistant Service stays inside the cluster.
+
+## OpenSky quota
+
+OpenSky charges API credits per request: a global `states/all` query costs 4 credits. Anonymous clients get 400 credits per day (one global query about every 15 minutes); a free OpenSky account with an API client gets 4,000 per day, enough for the default 240-second interval. Create an API client on your OpenSky account page and set `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET` in `.env`. The producer obtains OAuth2 tokens automatically, logs the remaining credits, honours `X-Rate-Limit-Retry-After-Seconds` on HTTP 429, and logs a warning at start-up when the configured interval would exceed the daily quota.
+
+To use fewer credits, limit the query area with `OpenSky__BoundingBox__LaMin`, `__LoMin`, `__LaMax` and `__LoMax` (≤25 square degrees cost 1 credit, ≤100 cost 2, ≤400 cost 3). The world map and Istanbul route views then only show aircraft inside that area.
+
+## Data retention
+
+The consumer deletes observations older than `RETENTION_DAYS` (default 30, set `0` to keep everything) once an hour, in batches of 10,000 rows, using an index on `received_at_utc` that it creates automatically if missing.
+
 ## Kafka reliability and DLQ
 
 - Main topic: `flight-observations`.
@@ -156,7 +229,8 @@ Invoke-RestMethod 'http://localhost:5050/api/flights/archive?fromUtc=2026-10-13T
 - PostgreSQL enforces uniqueness of `(kafka_topic, kafka_partition, kafka_offset)`.
 - The consumer retries transient PostgreSQL errors with increasing delays, up to a configured limit.
 - Dead-letter records include `sourceTopic`, `sourcePartition`, `sourceOffset`, `originalKey`, `originalValue`, `reason`, and `failedAtUtc`.
-- The DLQ helps isolate invalid JSON messages; it is **not** a replacement for monitoring, retention management, or an operator-controlled replay workflow.
+- Messages that cannot be stored are also sent to the DLQ instead of blocking the consumer: invalid ICAO24 or coordinates, and permanent PostgreSQL data errors (SQLSTATE 22xxx/23xxx).
+- The DLQ helps isolate invalid messages; it is **not** a replacement for monitoring, retention management, or an operator-controlled replay workflow.
 
 Inspect topic and consumer lag:
 
@@ -170,8 +244,15 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap
 **Backend tests** (start the Compose services first because some tests call the running API at `http://localhost:5050`):
 
 ```powershell
+dotnet build FlightTracker.slnx
 dotnet test FlightTracker.slnx --verbosity minimal
 ```
+
+API integration tests default to http://localhost:5050/. Set FLIGHT_TEST_API_URL to test a different running API. These checks are read-only.
+
+**Assistant tests:**
+
+    node --test tools/flight-assistant.test.mjs
 
 **Frontend production build:**
 
@@ -195,14 +276,12 @@ The smoke test reports service and API checks but may print error messages witho
 - The API and frontend may briefly show stale or unavailable information during component outages; check container logs and Kafka lag when diagnosing issues.
 - The live map shows **recent** aircraft only; the all-time latest endpoint can include older observations.
 - Kafka's console-producer CLI can time out; always inspect delivery logs and downstream offsets before resending a test message.
-- This repository does not yet include Kubernetes manifests. Do not assume the Compose setup is directly production-ready.
 
 ## Next steps
 
 - Complete repository security and code-cleanup review.
 - Verify a fresh installation from documented prerequisites.
 - Add more repeatable failure-path and end-to-end tests as needed.
-- Plan Kubernetes only as a separate, future phase.
 
 ## Data source
 

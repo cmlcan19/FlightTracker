@@ -6,8 +6,15 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace FlightTracker.Api.Services;
 
+// Kafka'daki yeni gözlemleri SignalR ile tarayıcılara iletir.
+// Bu yalnızca canlı yayındır: offset commit edilmez ve her API örneği
+// kendi tüketici grubuyla en son mesajdan başlar. Böylece yeniden
+// başlatmada eski mesajlar "canlı" diye tekrar yayınlanmaz ve birden
+// fazla API kopyası olduğunda her biri tüm mesajları alır.
 public sealed class LiveFlightConsumer : BackgroundService
 {
+    private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(5);
+
     private readonly ILogger<LiveFlightConsumer> _logger;
     private readonly IHubContext<FlightsHub> _hub;
     private readonly ConsumerConfig _config;
@@ -38,7 +45,7 @@ public sealed class LiveFlightConsumer : BackgroundService
         _config = new ConsumerConfig
         {
             BootstrapServers = bootstrapServers,
-            GroupId = groupId,
+            GroupId = $"{groupId}-{Guid.NewGuid():N}",
             AutoOffsetReset = AutoOffsetReset.Latest,
             EnableAutoCommit = false,
             EnableAutoOffsetStore = false
@@ -48,6 +55,46 @@ public sealed class LiveFlightConsumer : BackgroundService
     protected override async Task ExecuteAsync(
         CancellationToken stoppingToken)
     {
+        // Canlı yayındaki bir hata HTTP API'yi durdurmamalı:
+        // hata loglanır, kısa bir beklemeden sonra tüketici yeniden kurulur.
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await ConsumeAsync(stoppingToken);
+            }
+            catch (OperationCanceledException)
+                when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Canlı aktarım hatası. {Seconds} saniye sonra yeniden denenecek.",
+                    RestartDelay.TotalSeconds);
+
+                try
+                {
+                    await Task.Delay(RestartDelay, stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+
+        _logger.LogInformation("Canlı Consumer durduruldu.");
+    }
+
+    private async Task ConsumeAsync(CancellationToken stoppingToken)
+    {
+        // Consume senkron bloklar; host başlangıcını tutmamak için
+        // döngüyü iş parçacığı havuzunda başlat.
+        await Task.Yield();
+
         using var consumer =
             new ConsumerBuilder<string, string>(_config).Build();
 
@@ -70,65 +117,38 @@ public sealed class LiveFlightConsumer : BackgroundService
                 {
                     flight = JsonSerializer.Deserialize<FlightObservation>(
                         result.Message?.Value ?? string.Empty);
-
-                    if (flight is null ||
-                        string.IsNullOrWhiteSpace(flight.Icao24))
-                    {
-                        throw new JsonException(
-                            "Gecersiz veya eksik ucak kimligi.");
-                    }
                 }
-                catch (JsonException ex)
+                catch (JsonException)
                 {
-                    consumer.Commit(result);
+                    flight = null;
+                }
 
+                if (flight is null || string.IsNullOrWhiteSpace(flight.Icao24))
+                {
                     _logger.LogWarning(
-                        "Gecersiz Kafka mesaji atlandi | Topic: {Topic} | Partition: {Partition} | Offset: {Offset} | Sebep: {Reason}",
-                        result.Topic,
+                        "Geçersiz Kafka mesajı atlandı | Partition: {Partition} | Offset: {Offset}",
                         result.Partition.Value,
-                        result.Offset.Value,
-                        ex.Message);
+                        result.Offset.Value);
 
                     continue;
                 }
 
                 await _hub.Clients.All.SendAsync(
-    "FlightUpdated",
-    new
-    {
-        flight.Icao24,
-        flight.Callsign,
-        flight.Latitude,
-        flight.Longitude,
-        flight.PositionUpdatedAtUtc,
-        flight.BarometricAltitudeMeters,
-        flight.GroundSpeedMetersPerSecond,
-        flight.TrackDegrees,
-        flight.OnGround
-    },
-    stoppingToken);
-
-                consumer.Commit(result);
-
-                _logger.LogInformation(
-                    "SignalR yayını | Uçak: {Icao24} | Partition: {Partition} | Offset: {Offset}",
-                    flight.Icao24,
-                    result.Partition.Value,
-                    result.Offset.Value);
+                    "FlightUpdated",
+                    new
+                    {
+                        flight.Icao24,
+                        flight.Callsign,
+                        flight.Latitude,
+                        flight.Longitude,
+                        flight.PositionUpdatedAtUtc,
+                        flight.BarometricAltitudeMeters,
+                        flight.GroundSpeedMetersPerSecond,
+                        flight.TrackDegrees,
+                        flight.OnGround
+                    },
+                    stoppingToken);
             }
-        }
-        catch (OperationCanceledException)
-            when (stoppingToken.IsCancellationRequested)
-        {
-            _logger.LogInformation("Canlı Consumer durduruldu.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(
-                ex,
-                "Canlı aktarım başarısız. Servis durduruluyor.");
-
-            throw;
         }
         finally
         {

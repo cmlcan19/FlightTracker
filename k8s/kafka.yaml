@@ -111,3 +111,23 @@ spec:
         resources:
           requests:
             storage: 2Gi
+---
+# Creates the topics once Kafka is reachable (auto topic creation is disabled).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-init
+  namespace: flighttracker
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: kafka-init
+          image: apache/kafka:4.0.2
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic flight-observations --partitions 1 --replication-factor 1
+              /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic flight-observations-dlq --partitions 1 --replication-factor 1

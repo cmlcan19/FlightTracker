@@ -157,16 +157,16 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <strong id="flight-chat-title">Uçuş Asistanı</strong>
     <button id="close-flight-chat" type="button" aria-label="Sohbeti kapat">×</button>
   </div>
-  <section aria-label="Codex uçuş analizi">
+  <section aria-label="Uçuş Asistanı">
       <div id="flight-chat-history"
      style="max-height:220px; overflow-y:auto; white-space:pre-wrap"></div>
-        <label for="codex-question">Uçuş hakkında sorun</label>
-        <textarea id="codex-question" rows="3" maxlength="1200"
+        <label for="assistant-question">Uçuş hakkında sorun</label>
+        <textarea id="assistant-question" rows="3" maxlength="1200"
           placeholder="Örneğin: Son iki ölçüm arasında ne değişti?"
           style="width:100%;padding:10px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--edge);border-radius:7px;resize:vertical"></textarea>
         
-        <button id="codex-ask" type="button">Gönder</button>
-        <p id="codex-answer" role="status"></p>
+        <button id="assistant-ask" type="button">Gönder</button>
+        <p id="assistant-answer" role="status"></p>
       </section>
       </dialog>
       <button id="follow-aircraft" type="button" hidden>
@@ -274,24 +274,33 @@ const MAX_TRAIL_GAP_MS = 15 * 60 * 1000
 
 function formatTime(value: string | null): string {
   return value
-    ? new Date(value).toLocaleString('tr-TR')
+    ? new Date(value).toLocaleString('tr-TR', { timeZone: TURKEY_TIME_ZONE })
     : 'Bilinmiyor'
 }
 
+// Arşiv saatleri tarayıcının değil Türkiye'nin saatiyle (sabit UTC+3) yorumlanır.
+const TURKEY_TIME_ZONE = 'Europe/Istanbul'
+const TURKEY_OFFSET_MS = 3 * 60 * 60 * 1000
+
 function toLocalInput(value: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
+  const shifted = new Date(value.getTime() + TURKEY_OFFSET_MS)
 
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-    + `T${pad(value.getHours())}:${pad(value.getMinutes())}`
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+    + `T${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`
 }
 
-const today = new Date()
-today.setHours(0, 0, 0, 0)
+function fromLocalInput(value: string): Date {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)
+    ? new Date(`${value}:00+03:00`)
+    : new Date(Number.NaN)
+}
+
+const today = fromLocalInput(`${toLocalInput(new Date()).slice(0, 10)}T00:00`)
 
 archiveFrom.value = toLocalInput(today)
 
-const tomorrow = new Date(today)
-tomorrow.setDate(tomorrow.getDate() + 1)
+const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000)
 
 archiveTo.value = toLocalInput(tomorrow)
 
@@ -548,13 +557,13 @@ function selectMarker(next: string | null): void {
   }
 }
 
-function resetCodexPanel(): void {
-  codexAnswer.textContent = ''
-  codexAsk.disabled = false
+function resetAssistantPanel(): void {
+  assistantAnswer.textContent = ''
+  assistantAsk.disabled = false
 }
 
 function clearSelection(): void {
-  resetCodexPanel()
+  resetAssistantPanel()
   selectMarker(null)
   followingSelected = false
   selectionVersion++
@@ -1344,7 +1353,7 @@ async function showHistory(
   flight: FlightObservation,
   fit = true,
 ): Promise<void> {
-  resetCodexPanel()
+  resetAssistantPanel()
   selectMarker(flight.icao24)
   renderFlightChat(flight.icao24)
   followingSelected = false
@@ -1365,7 +1374,7 @@ async function showHistory(
 
   try {
     const response = await fetch(
-      `/api/flights/${encodeURIComponent(flight.icao24)}/sessions?limit=500`,
+      `/api/flights/${encodeURIComponent(flight.icao24)}/sessions?${sessionQuery()}`,
       {
         signal: AbortSignal.timeout(15000),
       },
@@ -1480,11 +1489,26 @@ async function loadLive(): Promise<void> {
 // GEÇMİŞ KAYITLARI YÜKLE
 // =====================================================
 
+// Arşivde, seçilen aralığın bitişinden sonraki oturumlar gösterilmez.
+function sessionQuery(): string {
+  const params = new URLSearchParams({ limit: '500' })
+
+  if (mode === 'archive') {
+    const to = fromLocalInput(archiveTo.value)
+
+    if (Number.isFinite(to.getTime())) {
+      params.set('beforeUtc', to.toISOString())
+    }
+  }
+
+  return params.toString()
+}
+
 async function loadArchive(): Promise<void> {
   if (mode !== 'archive') return
 
-  const from = new Date(archiveFrom.value)
-  const to = new Date(archiveTo.value)
+  const from = fromLocalInput(archiveFrom.value)
+  const to = fromLocalInput(archiveTo.value)
 
   if (
     !Number.isFinite(from.getTime())
@@ -1805,13 +1829,21 @@ document.querySelector('#close-map-chat')!.addEventListener('click', () => {
 
 function addMapChatMessage(text: string, mine = false): void {
   const bubble = document.createElement('div')
-  bubble.className = mine ? 'chat-bubble chat-mine' : 'chat-bubble chat-marti'
+  bubble.className = mine ? 'chat-bubble chat-mine' : 'chat-bubble chat-reply'
   bubble.textContent = text
   mapChatMessages.append(bubble)
+  if (mapChatMessages.childElementCount > 12) mapChatMessages.firstElementChild?.remove()
   mapChatMessages.scrollTop = mapChatMessages.scrollHeight
 }
 
-const supportHistory: { question: string; answer: string }[] = []
+const assistantSessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('')
+
+function assistantError(error: unknown, fallback: string): string {
+  if (error instanceof DOMException && error.name === 'TimeoutError') return 'Asistan sorgusu zaman aşımına uğradı.'
+  return error instanceof Error && !(error instanceof TypeError) && !(error instanceof SyntaxError)
+    ? error.message : fallback
+}
 const supportSend = mapChatForm.querySelector<HTMLButtonElement>('button')!
 
 mapChatForm.addEventListener('submit', async event => {
@@ -1824,10 +1856,10 @@ mapChatForm.addEventListener('submit', async event => {
   addMapChatMessage(question, true)
   mapChatInput.value = ''
   try {
-    const response = await fetch('http://127.0.0.1:43127/support', {
+    const response = await fetch('/assistant/support', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, history: supportHistory }),
+      body: JSON.stringify({ question, sessionId: assistantSessionId }),
       signal: AbortSignal.timeout(95000),
     })
     const result = await response.json()
@@ -1835,11 +1867,8 @@ mapChatForm.addEventListener('submit', async event => {
       throw new Error(result.error || 'Destek hattından yanıt alınamadı.')
     }
     addMapChatMessage(result.answer)
-    supportHistory.push({ question, answer: result.answer.slice(0, 2000) })
-    if (supportHistory.length > 3) supportHistory.shift()
   } catch (error) {
-    addMapChatMessage(error instanceof Error && !(error instanceof TypeError)
-      ? error.message : 'Yerel Codex servisine ulaşılamadı.')
+    addMapChatMessage(assistantError(error, 'Destek servisine ulaşılamadı.'))
   } finally {
     supportSend.disabled = false
     supportSend.textContent = 'Gönder'
@@ -1847,8 +1876,8 @@ mapChatForm.addEventListener('submit', async event => {
   }
 })
 
-const codexAsk = $<HTMLButtonElement>('#codex-ask')
-const codexAnswer = $<HTMLElement>('#codex-answer')
+const assistantAsk = $<HTMLButtonElement>('#assistant-ask')
+const assistantAnswer = $<HTMLElement>('#assistant-answer')
 type ChatTurn = { question: string; answer: string }
 const flightChats = new Map<string, ChatTurn[]>()
 const chatDialog = document.querySelector<HTMLDialogElement>('#flight-chat-dialog')!
@@ -1863,15 +1892,19 @@ document.querySelector('#open-flight-chat')!.addEventListener('click', () => {
 
   chatDialog.showModal()
   renderFlightChat(selectedIcao24)
-  codexQuestion.focus()
+  assistantQuestion.focus()
 })
 
 document.querySelector('#close-flight-chat')!.addEventListener('click', () => {
   chatDialog.close()
 })
 
+function flightChatKey(icao24: string): string {
+  return [mode, icao24, mode === 'archive' ? [archiveFrom.value, archiveTo.value].join('|') : ''].join('/')
+}
+
 function renderFlightChat(icao24: string): void {
-  const turns = flightChats.get(`${mode}/${icao24}`) ?? []
+  const turns = flightChats.get(flightChatKey(icao24)) ?? []
   chatHistory.replaceChildren()
 
   for (const turn of turns) {
@@ -1880,7 +1913,7 @@ function renderFlightChat(icao24: string): void {
     question.textContent = turn.question
 
     const answer = document.createElement('div')
-    answer.className = 'chat-bubble chat-destek'
+    answer.className = 'chat-bubble chat-reply'
     answer.textContent = turn.answer
 
     chatHistory.append(question, answer)
@@ -1889,13 +1922,13 @@ function renderFlightChat(icao24: string): void {
   chatHistory.scrollTop = chatHistory.scrollHeight
 }
 
-const codexQuestion = $<HTMLTextAreaElement>('#codex-question')
+const assistantQuestion = $<HTMLTextAreaElement>('#assistant-question')
 
-codexAsk.addEventListener('click', async () => {
-  const question = codexQuestion.value.trim()
+assistantAsk.addEventListener('click', async () => {
+  const question = assistantQuestion.value.trim()
   if (!question) {
-    codexQuestion.focus()
-    codexAnswer.textContent = 'Bir soru yaz veya hazır sorulardan birini seç.'
+    assistantQuestion.focus()
+    assistantAnswer.textContent = 'Bir soru yaz.'
     return
   }
   const item = selectedIcao24 && aircraft.get(selectedIcao24)
@@ -1908,52 +1941,53 @@ codexAsk.addEventListener('click', async () => {
       && positionTime(point) >= end - FRESH_MS)
     .sort((a, b) => positionTime(a) - positionTime(b))
   // Keep the earliest and latest points even when the session is densely sampled.
-  const unique = [...new Map(samples.map(point => [positionTime(point), point])).values()]
+  const unique = [...new Set(samples.map(point => Date.parse(point.positionUpdatedAtUtc ?? '')).filter(Number.isFinite))]
   const count = Math.min(unique.length, 20)
-  const points = Array.from({ length: count }, (_, i) => {
-    const point = unique[Math.round(i * (unique.length - 1) / Math.max(1, count - 1))]!
-    return { time: positionTime(point), altitude: point.barometricAltitudeMeters ?? null,
-      speed: point.groundSpeedMetersPerSecond ?? null, lat: point.latitude, lon: point.longitude }
-  })
-  codexAsk.disabled = true
-const pendingBubble = document.createElement('div')
-pendingBubble.className = 'chat-bubble chat-mine'
-pendingBubble.textContent = question
-chatHistory.append(pendingBubble)
-chatHistory.scrollTop = chatHistory.scrollHeight
-codexQuestion.value = ''
-codexQuestion.focus()
-  codexAnswer.textContent = 'Codex ölçümleri inceliyor…'
+  const times = Array.from({ length: count }, (_, index) =>
+    unique[Math.round(index * (unique.length - 1) / Math.max(1, count - 1))]!)
+
+  const key = flightChatKey(current.icao24)
+  assistantAsk.disabled = true
+  const pendingBubble = document.createElement('div')
+  pendingBubble.className = 'chat-bubble chat-mine'
+  pendingBubble.textContent = question
+  chatHistory.append(pendingBubble)
+  chatHistory.scrollTop = chatHistory.scrollHeight
+  assistantQuestion.value = ''
+  assistantQuestion.focus()
+  assistantAnswer.textContent = 'Uçuş gözlemleri sorgulanıyor…'
   try {
-    const response = await fetch('http://127.0.0.1:43127/flight', {
+    const response = await fetch('/assistant/flight', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-  question,
-  callsign: current.callsign?.trim() || current.icao24,
-  mode,
-  points,
-  history: flightChats.get(`${mode}/${item.flight.icao24}`) ?? [],
-}),
+        question, sessionId: assistantSessionId, scope: [archiveFrom.value, archiveTo.value].join('|'),
+        icao24: current.icao24, callsign: current.callsign?.trim(), mode, times,
+      }),
       signal: AbortSignal.timeout(95000),
     })
     const result = await response.json()
-    if (version === selectionVersion) {
-  codexAnswer.textContent = result.answer || result.error
+    if (!response.ok || typeof result.answer !== 'string' || !result.answer.trim()) {
+      throw new Error(result.error || 'Uçuş Asistanı yanıt veremedi.')
+    }
 
-  if (response.ok && typeof result.answer === 'string' && result.answer.trim()) {
-    const key = `${mode}/${item.flight.icao24}`
     const history = flightChats.get(key) ?? []
-    history.push({ question, answer: result.answer })
-    flightChats.set(key, history.slice(-6))
-    renderFlightChat(item.flight.icao24)
-codexAnswer.textContent = ''
-  }
-}
-  } catch {
-    if (version === selectionVersion) codexAnswer.textContent =
-      'Yerel Codex servisine ulaşılamadı. Windows’taki servis penceresini kontrol et.'
+    flightChats.delete(key)
+    flightChats.set(key, [...history, { question, answer: result.answer }].slice(-6))
+    if (flightChats.size > 32) {
+      const oldest = flightChats.keys().next().value
+      if (oldest) flightChats.delete(oldest)
+    }
+    if (version === selectionVersion) {
+      renderFlightChat(current.icao24)
+      assistantAnswer.textContent = ''
+    }
+  } catch (error) {
+    if (version === selectionVersion) {
+      pendingBubble.remove()
+      assistantAnswer.textContent = assistantError(error, 'Uçuş Asistanı servisine ulaşılamadı.')
+    }
   } finally {
-    if (version === selectionVersion) codexAsk.disabled = false
+    if (version === selectionVersion) assistantAsk.disabled = false
   }
 })
 

@@ -1,0 +1,8 @@
+FROM node:24-alpine
+WORKDIR /app
+COPY tools/flight-assistant.mjs tools/
+COPY tools/assistant/ tools/assistant/
+COPY frontend/src/istanbul-routes.json frontend/src/
+USER node
+EXPOSE 43127
+CMD ["node", "tools/flight-assistant.mjs"]

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\FlightTracker.Api\FlightTracker.Api.csproj" />
     <ProjectReference Include="..\..\src\FlightTracker.Consumer\FlightTracker.Consumer.csproj" />
     <ProjectReference Include="..\..\src\FlightTracker.Producer\FlightTracker.Producer.csproj" />
   </ItemGroup>

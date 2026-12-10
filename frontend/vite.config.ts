@@ -6,6 +6,10 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/assistant': {
+        target: 'http://127.0.0.1:43127',
+        rewrite: path => path.replace(/^\/assistant/, ''),
+      },
       '/api': {
         target: 'http://127.0.0.1:5050',
         changeOrigin: true,

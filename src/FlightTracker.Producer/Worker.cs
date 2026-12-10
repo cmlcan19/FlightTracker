@@ -1,5 +1,4 @@
 
-using System.Net;
 using System.Text.Json;
 using Confluent.Kafka;
 using FlightTracker.Producer.Services;
@@ -17,6 +16,7 @@ public class Worker : BackgroundService
         ILogger<Worker> logger,
         OpenSkyClient openSkyClient,
         KafkaProducer kafkaProducer,
+        OpenSkyOptions openSkyOptions,
         IConfiguration configuration)
     {
         _logger = logger;
@@ -33,6 +33,27 @@ public class Worker : BackgroundService
         }
 
         _pollInterval = TimeSpan.FromSeconds(intervalSeconds);
+
+        WarnIfQuotaTooSmall(openSkyOptions, _pollInterval);
+    }
+
+    // OpenSky günlük kredi kotasını aşacak bir sorgu sıklığını başlangıçta bildir.
+    private void WarnIfQuotaTooSmall(OpenSkyOptions options, TimeSpan interval)
+    {
+        var dailyCredits = options.HasCredentials ? 4000 : 400;
+        var cost = options.Area?.CreditCost ?? 4;
+        var callsPerDay = TimeSpan.FromDays(1) / interval;
+        var needed = callsPerDay * cost;
+
+        if (needed > dailyCredits)
+        {
+            var safeSeconds = Math.Ceiling(86400.0 * cost / dailyCredits);
+
+            _logger.LogWarning(
+                "OpenSky kotası yetmeyecek: günde {Calls:F0} sorgu x {Cost} kredi = {Needed:F0} kredi, kota {Quota}. " +
+                "PollIntervalSeconds en az {Safe} olmalı, ya da OpenSky:ClientId/ClientSecret veya daha küçük bir OpenSky:BoundingBox kullanın.",
+                callsPerDay, cost, needed, dailyCredits, safeSeconds);
+        }
     }
 
     protected override async Task ExecuteAsync(
@@ -60,28 +81,9 @@ public class Worker : BackgroundService
                         "Modele aktarılan konumlu gözlem sayısı: {Count}",
                         flights.Count);
 
-                    foreach (var flight in flights.Take(5))
-                    {
-                        _logger.LogInformation(
-                            "Uçak: {Icao24} | Çağrı kodu: {Callsign} | Enlem: {Latitude} | Boylam: {Longitude} | Konum zamanı (UTC): {PositionTime}",
-                            flight.Icao24,
-                            flight.Callsign ?? "Bilinmiyor",
-                            flight.Latitude,
-                            flight.Longitude,
-                            flight.PositionUpdatedAtUtc?.ToString("O")
-                                ?? "Bilinmiyor");
-                    }
-
-                    var publishedCount = 0;
-
-                    foreach (var flight in flights)
-                    {
-                        await _kafkaProducer.PublishAsync(
-                            flight,
-                            stoppingToken);
-
-                        publishedCount++;
-                    }
+                    var publishedCount = _kafkaProducer.PublishBatch(
+                        flights,
+                        stoppingToken);
 
                     _logger.LogInformation(
                         "Kafka'ya teslim edilen gözlem sayısı: {Count}",
@@ -97,21 +99,26 @@ public class Worker : BackgroundService
                     _logger.LogWarning(
                         "İşlem zaman aşımına uğradı veya iptal edildi.");
                 }
-                catch (HttpRequestException ex)
-                    when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                catch (OpenSkyRateLimitException ex)
                 {
+                    // OpenSky ne kadar beklenmesi gerektiğini bildiriyorsa onu kullan.
+                    var delay = ex.RetryAfter ?? rateLimitDelay;
+
                     _logger.LogWarning(
-                        "OpenSky HTTP 429. {Minutes} dakika beklenecek.",
-                        rateLimitDelay.TotalMinutes);
+                        "OpenSky kredi kotası doldu (HTTP 429). {Minutes:F0} dakika beklenecek.",
+                        delay.TotalMinutes);
 
                     await Task.Delay(
-                        rateLimitDelay,
+                        delay,
                         stoppingToken);
 
-                    rateLimitDelay = TimeSpan.FromMinutes(
-                        Math.Min(
-                            rateLimitDelay.TotalMinutes * 2,
-                            60));
+                    if (ex.RetryAfter is null)
+                    {
+                        rateLimitDelay = TimeSpan.FromMinutes(
+                            Math.Min(
+                                rateLimitDelay.TotalMinutes * 2,
+                                60));
+                    }
 
                     continue;
                 }

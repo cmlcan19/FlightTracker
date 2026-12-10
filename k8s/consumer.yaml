@@ -31,6 +31,9 @@ spec:
             - name: Kafka__GroupId
               value: "flighttracker-consumer-k8s"
 
+            - name: Retention__Days
+              value: "30"
+
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -39,3 +42,10 @@ spec:
 
             - name: ConnectionStrings__Postgres
               value: "Host=postgres;Port=5432;Database=flighttracker;Username=flighttracker;Password=$(POSTGRES_PASSWORD)"
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi

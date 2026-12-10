@@ -36,11 +36,19 @@ public sealed class FlightObservationRepository
                 track_degrees,
                 on_ground
             )
-            VALUES
-            (
+            SELECT
                 $1, $2, $3, $4, $5, $6,
                 $7, $8, $9, $10, $11, $12
-            )
+            -- OpenSky aynı konumu birkaç sorguda tekrar döndürebilir;
+            -- aynı uçağın aynı konum zamanı zaten kayıtlıysa tekrar yazılmaz.
+            WHERE $5 IS NULL
+               OR NOT EXISTS
+               (
+                   SELECT 1
+                   FROM flight_observations
+                   WHERE icao24 = $1
+                     AND position_updated_at_utc = $5
+               )
             ON CONFLICT (kafka_topic, kafka_partition, kafka_offset)
             DO NOTHING;
             """;

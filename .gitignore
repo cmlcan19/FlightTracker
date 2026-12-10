@@ -1,24 +1,4 @@
-
-# Gizli bilgiler
-.env
-.env.*
-!.env.example
-
-# .NET
-**/bin/
-**/obj/
-
-# Frontend
-**/node_modules/
-**/dist/
-
-# IDE
-.vs/
-.vscode/
-
-# Sistem
-.DS_Store
-Thumbs.db
+# Secrets
 .env
 .env.*
 !.env.example
@@ -28,6 +8,8 @@ Thumbs.db
 **/obj/
 *.user
 *.suo
+**/TestResults/
+**/coverage/
 
 # Frontend
 **/node_modules/
@@ -36,15 +18,15 @@ Thumbs.db
 
 # IDE
 .vs/
+.vscode/
 .idea/
-
-# Test outputs
-**/TestResults/
-**/coverage/
 
 # OS
 .DS_Store
 Thumbs.db
+
+# Local leftovers
 *.bak
 *.log
+*.patch
 .cleanup-backup/

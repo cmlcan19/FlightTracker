@@ -40,20 +40,61 @@ public sealed class KafkaProducer : IDisposable
         _producer = new ProducerBuilder<string, string>(config).Build();
     }
 
-    public async Task PublishAsync(
-        FlightObservation flight,
+    // Mesajları tek tek beklemeden kuyruğa alır, sonra hepsinin teslimini bekler.
+    // Binlerce gözlemde her mesaj için ayrı gidiş-dönüş beklemekten çok daha hızlıdır.
+    // Teslim edilemeyen mesaj varsa KafkaException fırlatır.
+    public int PublishBatch(
+        IReadOnlyCollection<FlightObservation> flights,
         CancellationToken cancellationToken)
     {
-        var message = new Message<string, string>
-        {
-            Key = flight.Icao24,
-            Value = JsonSerializer.Serialize(flight)
-        };
+        var delivered = 0;
+        Error? firstError = null;
 
-        await _producer.ProduceAsync(
-            _topic,
-            message,
-            cancellationToken);
+        foreach (var flight in flights)
+        {
+            var message = new Message<string, string>
+            {
+                Key = flight.Icao24,
+                Value = JsonSerializer.Serialize(flight)
+            };
+
+            while (true)
+            {
+                try
+                {
+                    _producer.Produce(_topic, message, report =>
+                    {
+                        if (report.Error.IsError)
+                        {
+                            Interlocked.CompareExchange(ref firstError, report.Error, null);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref delivered);
+                        }
+                    });
+
+                    break;
+                }
+                catch (ProduceException<string, string> ex)
+                    when (ex.Error.Code == ErrorCode.Local_QueueFull)
+                {
+                    // Yerel kuyruk doluysa biraz boşalmasını bekle.
+                    _producer.Poll(TimeSpan.FromMilliseconds(100));
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        _producer.Flush(cancellationToken);
+
+        if (firstError is not null)
+        {
+            throw new KafkaException(firstError);
+        }
+
+        return delivered;
     }
 
     public void Dispose()

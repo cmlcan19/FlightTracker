@@ -27,3 +27,26 @@ spec:
 
             - name: Kafka__Topic
               value: "flight-observations"
+
+            # Optional: kubectl -n flighttracker create secret generic opensky-secret \
+            #   --from-literal=OPENSKY_CLIENT_ID=... --from-literal=OPENSKY_CLIENT_SECRET=...
+            - name: OpenSky__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: opensky-secret
+                  key: OPENSKY_CLIENT_ID
+                  optional: true
+
+            - name: OpenSky__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: opensky-secret
+                  key: OPENSKY_CLIENT_SECRET
+                  optional: true
+
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi

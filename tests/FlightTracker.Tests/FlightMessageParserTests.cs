@@ -13,6 +13,12 @@ public class FlightMessageParserTests
     [InlineData("{not json")]
     [InlineData("{\"Icao24\":\"\"}")]
     [InlineData("{\"Icao24\":\"   \"}")]
+    [InlineData("{\"Icao24\":\"4bc8ce\"}")]
+    [InlineData("{\"Icao24\":\"4bc8ce\",\"Latitude\":41.0}")]
+    [InlineData("{\"Icao24\":\"4bc8ce1\",\"Latitude\":41.0,\"Longitude\":29.0}")]
+    [InlineData("{\"Icao24\":\"zzzzzz\",\"Latitude\":41.0,\"Longitude\":29.0}")]
+    [InlineData("{\"Icao24\":\"4bc8ce\",\"Latitude\":91.0,\"Longitude\":29.0}")]
+    [InlineData("{\"Icao24\":\"4bc8ce\",\"Latitude\":41.0,\"Longitude\":-181.0}")]
     public void Parse_Should_Reject_Invalid_Messages(string payload)
     {
         Assert.Throws<JsonException>(() =>

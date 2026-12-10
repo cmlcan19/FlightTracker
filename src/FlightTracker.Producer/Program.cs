@@ -3,9 +3,7 @@ using FlightTracker.Producer.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-var baseUrl = builder.Configuration["OpenSky:BaseUrl"]
-    ?? throw new InvalidOperationException(
-        "OpenSky:BaseUrl ayarı bulunamadı.");
+var openSky = OpenSkyOptions.From(builder.Configuration);
 
 var timeoutSeconds = builder.Configuration.GetValue<int>(
     "OpenSky:TimeoutSeconds");
@@ -16,15 +14,22 @@ if (timeoutSeconds <= 0)
         "OpenSky:TimeoutSeconds sıfırdan büyük olmalıdır.");
 }
 
+builder.Services.AddSingleton(openSky);
+
 builder.Services.AddHttpClient("OpenSky", client =>
 {
-    client.BaseAddress = new Uri(baseUrl);
+    client.BaseAddress = openSky.BaseUrl;
+    client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+});
+
+builder.Services.AddHttpClient("OpenSkyAuth", client =>
+{
     client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
 });
 
 builder.Services.AddSingleton<OpenSkyClient>();
-builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<KafkaProducer>();
+builder.Services.AddHostedService<Worker>();
 
 var host = builder.Build();
 host.Run();

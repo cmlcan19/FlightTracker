@@ -83,16 +83,6 @@ footer { padding: 8px 20px; border-top: 1px solid var(--edge); }
   #status { padding: 0; border: 0; }
   footer { padding: 6px 14px; }
 }
-.flight-cluster {
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  border: 2px solid #ff7181;
-  border-radius: 50%;
-  background: #291923;
-  color: white;
-  font: 700 13px/1 system-ui, sans-serif;
-}
 #open-flight-chat {
   margin-block: 8px;
   padding: 8px 14px;
@@ -174,18 +164,18 @@ footer { padding: 8px 20px; border-top: 1px solid var(--edge); }
   border-bottom-right-radius: 4px;
 }
 
-.chat-marti {
+.chat-reply {
   align-self: flex-start;
   background: #253132;
   color: #eff7f5;
   border-bottom-left-radius: 4px;
 }
 
-#codex-ask {
+#assistant-ask {
   justify-self: end;
 }
 
-#codex-answer:empty {
+#assistant-answer:empty {
   display: none;
 }
 #map-chat-form {

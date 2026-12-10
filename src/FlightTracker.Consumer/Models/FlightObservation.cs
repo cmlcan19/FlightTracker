@@ -6,9 +6,9 @@ public sealed class FlightObservation
 
     public string? Callsign { get; init; }
 
-    public double Latitude { get; init; }
+    public required double Latitude { get; init; }
 
-    public double Longitude { get; init; }
+    public required double Longitude { get; init; }
 
     public DateTimeOffset? PositionUpdatedAtUtc { get; init; }
 

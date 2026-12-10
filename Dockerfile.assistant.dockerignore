@@ -1,0 +1,8 @@
+**
+!tools/
+!tools/flight-assistant.mjs
+!tools/assistant/
+!tools/assistant/**
+!frontend/
+!frontend/src/
+!frontend/src/istanbul-routes.json

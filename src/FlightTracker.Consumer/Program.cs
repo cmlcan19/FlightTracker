@@ -18,6 +18,7 @@ builder.Services.AddSingleton<NpgsqlDataSource>(_ =>
 
 builder.Services.AddSingleton<FlightObservationRepository>();
 builder.Services.AddHostedService<Worker>();
+builder.Services.AddHostedService<RetentionWorker>();
 
 var host = builder.Build();
 host.Run();

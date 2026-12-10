@@ -57,7 +57,7 @@ public sealed class DeadLetterPublisher : IDisposable
 
     public async Task PublishAsync(
         ConsumeResult<string, string> result,
-        JsonException exception,
+        string reason,
         CancellationToken cancellationToken)
     {
         var message = BuildMessage(
@@ -66,7 +66,7 @@ public sealed class DeadLetterPublisher : IDisposable
             result.Offset.Value,
             result.Message?.Key,
             result.Message?.Value,
-            exception.Message);
+            reason);
 
         await _producer.ProduceAsync(
             _topic,
