@@ -48,7 +48,7 @@ flowchart LR
 | Frontend | TypeScript, Vite, Leaflet |
 | Reverse proxy | Nginx |
 | Orchestration | Docker Compose, Kubernetes |
-| Tests | xUnit, Node.js test runner, PowerShell smoke test |
+| Tests | xUnit, Testcontainers, Node.js test runner, PowerShell smoke test |
 
 ## Repository structure
 
@@ -70,7 +70,9 @@ FlightTracker/
 │   ├── FlightTracker.Producer/     # OpenSky -> Kafka
 │   ├── FlightTracker.Consumer/     # Kafka -> PostgreSQL (+ DLQ)
 │   └── FlightTracker.Api/          # HTTP API + SignalR live stream
-├── tests/FlightTracker.Tests/      # xUnit tests
+├── tests/FlightTracker.Tests/      # xUnit unit tests
+├── tests/FlightTracker.IntegrationTests/  # API + PostgreSQL (Testcontainers)
+├── .github/workflows/ci.yml        # GitHub Actions CI
 └── tools/
     ├── flight-assistant.mjs        # Assistant HTTP server (Ollama tool calling)
     ├── flight-assistant.test.mjs
@@ -125,6 +127,10 @@ FlightTracker/
 
 The Compose configuration binds frontend port **80** and direct API port **5050** on the local machine. The frontend's Nginx proxy forwards /api/ and /hubs/ to the API service and /assistant/ to the assistant service.
 
+Compose health checks gate start-up: the API is healthy once `/readyz` answers (PostgreSQL reachable), the assistant once its `/healthz` answers, and the frontend and producer wait for them. `docker compose ps` shows the health state of each service.
+
+> **External service:** when you select an aircraft, the browser looks up its route (origin and destination) directly from the public [adsbdb](https://www.adsbdb.com/) API by callsign (`https://api.adsbdb.com/v0/callsign/...`). This request goes from the user's browser to adsbdb, not through the API, and results are cached in the page for 10 minutes. If adsbdb is unreachable the panel shows that the route service is unavailable; the rest of the app is unaffected.
+
 > **Data persistence:** The database uses persistent Docker storage. Do not run `docker compose down -v` unless you intentionally want to delete volume data. PostgreSQL initialization scripts are generally applied on first database initialization, not on each container restart.
 
 ## HTTP API
@@ -133,10 +139,14 @@ The Compose configuration binds frontend port **80** and direct API port **5050*
 | --- | --- |
 | `GET /api/flights/latest` | Latest known observation per aircraft |
 | `GET /api/flights/latest?onlyRecent=true` | Aircraft with recently received observations (the current application uses a roughly 10-minute window) |
-| `GET /api/flights/{icao24}/history` | Observation history for an aircraft |
-| `GET /api/flights/{icao24}/sessions?limit=500` | Grouped flight sessions for an aircraft |
-| `GET /api/flights/archive?fromUtc=...&toUtc=...&limit=1000` | Archived observations for a UTC time range |
+| `GET /api/flights/{icao24}/history?limit=100&sessionOnly=false` | Observation history for an aircraft, newest first (`limit` 1-1000). `sessionOnly=true` returns only the most recent session |
+| `GET /api/flights/{icao24}/sessions?limit=500&beforeUtc=...` | Grouped flight sessions for an aircraft. `beforeUtc` reads backwards from that time (used by the archive view) |
+| `GET /api/flights/archive?fromUtc=...&toUtc=...&limit=500` | Latest observation per aircraft in a UTC time range (at most 7 days, `limit` 1-1000) |
 | `/hubs/flights` | SignalR endpoint for live updates |
+| `GET /healthz` | Liveness: the API process is running (does not check the database) |
+| `GET /readyz` | Readiness: the API can reach PostgreSQL; returns 503 otherwise |
+
+Invalid parameters return 400 with an `error` message. When PostgreSQL is unreachable every query endpoint returns 503 (and 504 on a query timeout) instead of a generic 500.
 
 **Examples:**
 
@@ -200,7 +210,7 @@ The position timestamp index is installed automatically on new Compose databases
 
 ### Kubernetes
 
-Build and load or publish Dockerfile.dotnet (for the Producer, Consumer and API projects), Dockerfile.assistant and frontend/Dockerfile, then update the image references for the target cluster. Create the namespace, the database secret and the PostgreSQL init scripts before applying the manifests:
+Build and load or publish Dockerfile.dotnet (for the Producer, Consumer and API projects), Dockerfile.assistant and frontend/Dockerfile, then update the image references for the target cluster. The manifests use the same `flighttracker-<service>:local` tags that `docker compose build` produces, so a local cluster that shares the Docker image store (Docker Desktop Kubernetes, or `kind load docker-image`) can use them directly. Create the namespace, the database secret and the PostgreSQL init scripts before applying the manifests:
 
     kubectl create namespace flighttracker
     kubectl -n flighttracker create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD=<choose-a-password>
@@ -241,14 +251,23 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap
 
 ## Tests and builds
 
-**Backend tests** (start the Compose services first because some tests call the running API at `http://localhost:5050`):
+**Backend unit tests** (no Docker, Kafka or database needed):
 
 ```powershell
-dotnet build FlightTracker.slnx
-dotnet test FlightTracker.slnx --verbosity minimal
+dotnet test tests/FlightTracker.Tests
 ```
 
-API integration tests default to http://localhost:5050/. Set FLIGHT_TEST_API_URL to test a different running API. These checks are read-only.
+**API integration tests** (Docker must be running; nothing else is required):
+
+```powershell
+dotnet test tests/FlightTracker.IntegrationTests
+```
+
+The integration tests use Testcontainers to start a throwaway PostgreSQL 17 container, apply `database/init/*.sql` exactly as Compose does, load a small known data set (see `TestData.cs`) and run the API in memory against it with `WebApplicationFactory`. They do not touch your Compose database or need the stack to be running. The live Kafka/SignalR consumer is switched off in these tests.
+
+`dotnet test FlightTracker.slnx` runs both projects.
+
+**Continuous integration:** `.github/workflows/ci.yml` runs on every push to `main` and on pull requests: .NET build, unit tests, integration tests, assistant tests, the frontend type check and build, and a Compose image build.
 
 **Assistant tests:**
 
@@ -268,7 +287,7 @@ powershell -ExecutionPolicy Bypass -File .\FlightTracker_smoke_test.ps1
 
 The smoke test reports service and API checks but may print error messages without exiting as a failing test process; use the xUnit results for automated pass/fail and inspect smoke-test output separately.
 
-**Latest observed development verification (2026-11-02):** xUnit **21 passed, 0 failed**; Vite production build completed. The system was also manually exercised for consumer restarts, replay of duplicate Kafka offsets, a short PostgreSQL outage, and invalid-JSON delivery to the DLQ. These are recorded observations, not a guarantee for every deployment.
+**Latest observed development verification (2026-12-14):** 37 unit tests and 37 integration tests passed, 11 assistant tests passed, and the Vite production build completed. The system was also manually exercised earlier for consumer restarts, replay of duplicate Kafka offsets, a short PostgreSQL outage, and invalid-JSON delivery to the DLQ. These are recorded observations, not a guarantee for every deployment.
 
 ## Development notes
 
@@ -281,7 +300,7 @@ The smoke test reports service and API checks but may print error messages witho
 
 - Complete repository security and code-cleanup review.
 - Verify a fresh installation from documented prerequisites.
-- Add more repeatable failure-path and end-to-end tests as needed.
+- Add Kafka end-to-end tests (producer → consumer → PostgreSQL) with a Kafka Testcontainer.
 
 ## Data source
 

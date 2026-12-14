@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: consumer
-          image: flighttracker-consumer:cleancheck
+          image: flighttracker-consumer:local
           imagePullPolicy: IfNotPresent
 
           workingDir: /app

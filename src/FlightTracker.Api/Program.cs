@@ -28,21 +28,37 @@ var app = builder.Build();
 
 app.MapHub<FlightsHub>("/hubs/flights");
 
-// Kubernetes/Compose sağlık kontrolü için hafif uç nokta.
+// Canlılık (liveness): süreç ayakta mı? Veritabanına bakmaz, böylece
+// kısa bir PostgreSQL kesintisinde API yeniden başlatılmaz.
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+
+// Hazırlık (readiness): API veritabanına ulaşabiliyor mu?
+app.MapGet("/readyz", async (NpgsqlDataSource dataSource, ILogger<FlightQueryRepository> logger, CancellationToken token) =>
+{
+    try
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        await using var command = dataSource.CreateCommand("SELECT 1");
+        await command.ExecuteScalarAsync(deadline.Token);
+        return Results.Ok(new { status = "ready" });
+    }
+    catch (Exception error) when (error is NpgsqlException or OperationCanceledException or TimeoutException)
+    {
+        logger.LogWarning("Readiness check failed ({ErrorType})", error.GetType().Name);
+        return Results.Json(new { status = "unavailable" }, statusCode: 503);
+    }
+});
 
 
 app.MapGet("/api/flights/latest", async (
     bool? onlyRecent,
     FlightQueryRepository repository,
+    HttpContext context,
     CancellationToken cancellationToken) =>
-{
-    var flights = await repository.GetLatestAsync(
+    await QueryAsync(() => repository.GetLatestAsync(
         onlyRecent ?? false,
-        cancellationToken);
-
-    return Results.Ok(flights);
-});
+        cancellationToken), context, cancellationToken));
 
 
 
@@ -51,15 +67,11 @@ app.MapGet("/api/flights/{icao24}/history", async (
     int? limit,
     bool? sessionOnly,
     FlightQueryRepository repository,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
-    if (!Regex.IsMatch(icao24, @"\A[0-9a-fA-F]{6}\z"))
-    {
-        return Results.BadRequest(new
-        {
-            error = "Uçak kimliği 6 hexadecimal karakter olmalıdır."
-        });
-    }
+    if (!IsIcao24(icao24))
+        return InvalidIcao24();
 
     var recordLimit = limit ?? 100;
 
@@ -67,17 +79,15 @@ app.MapGet("/api/flights/{icao24}/history", async (
     {
         return Results.BadRequest(new
         {
-            error = "limit değeri 1 ile 1000 arasında olmalıdır."
+            error = "limit 1 ile 1000 arasında olmalıdır."
         });
     }
 
-    var flights = await repository.GetHistoryAsync(
+    return await QueryAsync(() => repository.GetHistoryAsync(
         icao24.ToLowerInvariant(),
         recordLimit,
         sessionOnly ?? false,
-        cancellationToken);
-
-    return Results.Ok(flights);
+        cancellationToken), context, cancellationToken);
 });
 
 app.MapGet("/api/flights/{icao24}/sessions", async (
@@ -85,15 +95,11 @@ app.MapGet("/api/flights/{icao24}/sessions", async (
     int? limit,
     DateTimeOffset? beforeUtc,
     FlightQueryRepository repository,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
-    if (!Regex.IsMatch(icao24, @"\A[0-9a-fA-F]{6}\z"))
-    {
-        return Results.BadRequest(new
-        {
-            error = "Gecersiz ICAO24 kodu."
-        });
-    }
+    if (!IsIcao24(icao24))
+        return InvalidIcao24();
 
     var recordLimit = limit ?? 500;
 
@@ -101,17 +107,15 @@ app.MapGet("/api/flights/{icao24}/sessions", async (
     {
         return Results.BadRequest(new
         {
-            error = "Limit 1 ile 1000 arasinda olmalidir."
+            error = "limit 1 ile 1000 arasında olmalıdır."
         });
     }
 
-    var sessions = await repository.GetSessionsAsync(
+    return await QueryAsync(() => repository.GetSessionsAsync(
         icao24.ToLowerInvariant(),
         recordLimit,
         cancellationToken,
-        beforeUtc);
-
-    return Results.Ok(sessions);
+        beforeUtc), context, cancellationToken);
 });
 
 
@@ -120,6 +124,7 @@ app.MapGet("/api/flights/archive", async (
     DateTimeOffset? toUtc,
     int? limit,
     FlightQueryRepository repository,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     if (!fromUtc.HasValue || !toUtc.HasValue)
@@ -137,7 +142,7 @@ app.MapGet("/api/flights/archive", async (
     {
         return Results.BadRequest(new
         {
-            error = "Baslangic tarihi bitisten once olmalidir."
+            error = "fromUtc, toUtc değerinden önce olmalıdır."
         });
     }
 
@@ -145,7 +150,7 @@ app.MapGet("/api/flights/archive", async (
     {
         return Results.BadRequest(new
         {
-            error = "En fazla 7 gunluk aralik sorgulanabilir."
+            error = "En fazla 7 günlük aralık sorgulanabilir."
         });
     }
 
@@ -155,17 +160,15 @@ app.MapGet("/api/flights/archive", async (
     {
         return Results.BadRequest(new
         {
-            error = "Limit 1 ile 1000 arasinda olmalidir."
+            error = "limit 1 ile 1000 arasında olmalıdır."
         });
     }
 
-    var flights = await repository.GetArchiveAsync(
+    return await QueryAsync(() => repository.GetArchiveAsync(
         start,
         end,
         recordLimit,
-        cancellationToken);
-
-    return Results.Ok(flights);
+        cancellationToken), context, cancellationToken);
 });
 
 app.MapGet("/api/flights/statistics/current", async (
@@ -184,7 +187,7 @@ app.MapGet("/api/flights/by-callsign/{callsign}", async (
 app.MapPost("/api/flights/{icao24}/samples", async (
     string icao24, long[] times, FlightQueryRepository repository, HttpContext context, CancellationToken token) =>
 {
-    if (!Regex.IsMatch(icao24, @"\A[0-9a-fA-F]{6}\z") || times.Length is < 1 or > 20 ||
+    if (!IsIcao24(icao24) || times.Length is < 1 or > 20 ||
         times.Any(time => time < 0 || time > 253402300799999))
         return Results.BadRequest(new { error = "Geçersiz ICAO24 veya gözlem zamanları." });
 
@@ -232,6 +235,13 @@ app.MapPost("/api/flights/statistics/compare", async (
 });
 
 app.Run();
+
+static bool IsIcao24(string value) => Regex.IsMatch(value, @"\A[0-9a-fA-F]{6}\z");
+
+static IResult InvalidIcao24() => Results.BadRequest(new
+{
+    error = "Uçak kimliği (ICAO24) 6 onaltılık karakter olmalıdır."
+});
 
 static IResult InvalidRange() => Results.BadRequest(new
 {

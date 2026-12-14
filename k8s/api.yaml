@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: flighttracker-api:cleancheck
+          image: flighttracker-api:local
           imagePullPolicy: IfNotPresent
 
           workingDir: /app
@@ -24,9 +24,10 @@ spec:
           ports:
             - containerPort: 8080
 
+          # /readyz also checks PostgreSQL; /healthz (liveness) does not, so a DB outage does not restart the pod.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10

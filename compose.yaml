@@ -107,6 +107,17 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+    healthcheck:
+      # /readyz also checks that the API can reach PostgreSQL. The image has no curl, so bash opens the socket.
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     restart: unless-stopped
 
   producer:
@@ -131,7 +142,7 @@ services:
       consumer:
         condition: service_started
       api:
-        condition: service_started
+        condition: service_healthy
     restart: unless-stopped
 
   assistant:
@@ -148,7 +159,14 @@ services:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      # /healthz only checks the Node service itself; /readyz would also require Ollama to be up.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43127/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
     restart: unless-stopped
 
   frontend:
@@ -161,9 +179,15 @@ services:
       - "127.0.0.1:80:80"
     depends_on:
       assistant:
-        condition: service_started
+        condition: service_healthy
       api:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 5s
     restart: unless-stopped
 
 networks:

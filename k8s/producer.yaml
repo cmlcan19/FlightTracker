@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: producer
-          image: flighttracker-producer:cleancheck
+          image: flighttracker-producer:local
           imagePullPolicy: IfNotPresent
 
           workingDir: /app
