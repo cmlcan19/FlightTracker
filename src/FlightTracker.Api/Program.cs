@@ -21,6 +21,15 @@ builder.Services.AddSingleton<NpgsqlDataSource>(_ =>
 
 builder.Services.AddSingleton<FlightQueryRepository>();
 
+// Rota sorgusu tarayıcı yerine API üzerinden yapılır ve önbelleğe alınır.
+builder.Services.AddMemoryCache(options => options.SizeLimit = 20_000);
+builder.Services.AddHttpClient<RouteLookupService>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["RouteLookup:BaseUrl"] ?? "https://api.adsbdb.com/v0/");
+    client.Timeout = TimeSpan.FromSeconds(6);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("FlightTracker/1.0");
+});
+
 builder.Services.AddSignalR();
 builder.Services.AddHostedService<LiveFlightConsumer>();
 
@@ -182,6 +191,26 @@ app.MapGet("/api/flights/by-callsign/{callsign}", async (
     if (!Regex.IsMatch(code, @"\A[A-Z0-9]{1,8}\z"))
         return Results.BadRequest(new { error = "Geçersiz çağrı kodu." });
     return await QueryAsync(() => repository.GetCurrentByCallsignAsync(code, token), context, token);
+});
+
+app.MapGet("/api/routes/{callsign}", async (
+    string callsign, RouteLookupService routes, CancellationToken token) =>
+{
+    var code = callsign.Trim().ToUpperInvariant();
+    if (!Regex.IsMatch(code, @"\A[A-Z0-9]{2,8}\z"))
+        return Results.BadRequest(new { error = "Geçersiz çağrı kodu." });
+
+    try
+    {
+        var route = await routes.GetAsync(code, token);
+        return route is null
+            ? Results.NotFound(new { error = "Bu çağrı kodu için rota kaydı bulunamadı." })
+            : Results.Ok(route);
+    }
+    catch (RouteLookupUnavailableException error)
+    {
+        return Results.Problem(error.Message, statusCode: 502);
+    }
 });
 
 app.MapPost("/api/flights/{icao24}/samples", async (

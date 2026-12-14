@@ -1,205 +1,29 @@
-
 import * as L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './style.css'
 import './region-map.css'
-import { continents, istanbulRoute, countAirport, showAirports, type AirportCount } from './istanbul-map'
+import { continents, istanbulRoute, countAirport, showAirports, loadRouteCatalog, routeCatalogLoaded, type AirportCount } from './istanbul-map'
 import { flightRegion } from './flight-regions'
 import {
   HubConnectionBuilder,
   HubConnectionState,
   LogLevel,
 } from '@microsoft/signalr'
-
-interface FlightObservation {
-  icao24: string
-  callsign: string | null
-  latitude: number
-  longitude: number
-  positionUpdatedAtUtc: string | null
-  receivedAtUtc?: string
-  barometricAltitudeMeters?: number | null
-  groundSpeedMetersPerSecond?: number | null
-  trackDegrees?: number | null
-  onGround?: boolean | null
-}
-
-interface FlightSession {
-  icao24: string
-  callsign: string | null
-  startTimeUtc: string
-  endTimeUtc: string
-  observationCount: number
-  observations: FlightObservation[]
-}
-
-type ViewMode = 'live' | 'archive'
-
-type AircraftItem = {
-  flight: FlightObservation
-  marker: L.Marker
-  stale: boolean
-}
-
-const FRESH_MS = 10 * 60 * 1000
-const PRUNE_MS = 30 * 60 * 1000
-const MAX_ARCHIVE_MARKERS = 100
-
-// =====================================================
-// HTML
-// =====================================================
-
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-  <header>
-    <h1><i class="radar" aria-hidden="true"></i>Flight<span>Tracker</span></h1>
-    <nav class="view-tabs" aria-label="Harita görünümü">
-    <button id="tab-live" class="active"
-      type="button" aria-pressed="true">
-      Canlı Harita
-    </button>
-
-    <button id="tab-archive" type="button"
-      aria-pressed="false">
-      Geçmiş Kayıtlar
-    </button>
-  </nav>
-  <button id="open-map-chat" type="button">Destek Hattı</button>
-    <button id="refresh" type="button">↻ Yenile</button>
-  </header>
-  <dialog id="map-chat-dialog" aria-labelledby="map-chat-title">
-  <div class="flight-chat-header">
-    <strong id="map-chat-title">Destek Hattı</strong>
-    <button id="close-map-chat" type="button" aria-label="Kapat">×</button>
-  </div>
-
-  <div id="map-chat-messages" role="log" aria-label="Mesajlar"></div>
-
-  <form id="map-chat-form">
-    <input id="map-chat-input" aria-label="Destek mesajı" maxlength="1200"
-      placeholder="Bir mesaj yaz…" autocomplete="off" required />
-    <button type="submit">Gönder</button>
-  </form>
-</dialog>
-  <main>
-  <section class="console" aria-label="Uçuş filtreleri">
-  <div id="scope-switch" role="group" aria-label="Canlı harita kapsamı">
-    <button id="scope-world" type="button" aria-pressed="true"><b>1</b> Dünya</button>
-    <button id="scope-istanbul" type="button" aria-pressed="false"><b>2</b> İstanbul</button>
-  </div>
-  <div id="hub-filters" role="group" aria-label="İstanbul havalimanı" hidden>
-    <button type="button" data-hub="IST"></button><button type="button" data-hub="SAW"></button>
-    <button type="button" data-hub="">İkisini göster</button>
-  </div>
-  <section id="airport-counts" hidden aria-label="Havalimanı bazında uçuşlar">
-    <strong></strong>
-    <table><thead><tr><th rowspan="2" scope="col">Havalimanı</th><th colspan="2">İstanbul’a</th><th colspan="2">İstanbul’dan</th></tr><tr><th scope="col">IST’ye</th><th scope="col">SAW’a</th><th scope="col">IST’den</th><th scope="col">SAW’dan</th></tr></thead><tbody></tbody></table>
-  </section>
-  <div class="search-bar">
-      <label for="flight-search">Uçak ara</label>
-      <input id="flight-search" type="search"
-        placeholder="Çağrı kodu veya ICAO24"
-        autocomplete="off" />
-      <button id="clear-search" type="button">
-        Temizle
-      </button>
-    </div>
-  <section id="archive-controls" hidden>
-    <label>
-      Başlangıç (Türkiye saati)
-      <input id="archive-from" type="datetime-local" />
-    </label>
-
-    <label>
-      Bitiş (Türkiye saati)
-      <input id="archive-to" type="datetime-local" />
-    </label>
-
-    <button id="archive-load" type="button">
-      Kayıtları getir
-    </button>
-
-    <span class="archive-help">
-      En fazla 7 günlük aralık · Haritada en fazla 100 uçak
-    </span>
-  </section>
-
-  <div id="status" role="status">
-    Konumlar yükleniyor...
-  </div>
-
-  <p id="freshness"></p>
-  <div id="live-status" role="status">
-    Canlı bağlantı hazırlanıyor...
-  </div>
-
-  <div class="legend" aria-label="Harita renkleri"><span>Güncel</span><span>Eski / arşiv</span><span>Seçili</span></div>
-  </section>
-  <div class="map-area">
-    <div id="map"></div>
-
-    <aside id="flight-panel" hidden aria-label="Seçilen uçak">
-      <div class="panel-header">
-        <h2 id="panel-title">Uçak bilgileri</h2>
-        <button id="close-panel" type="button">
-          Kapat
-        </button>
-      </div>
-
-      <section aria-label="Uçuş rotası">
-        <strong>Çağrı koduna kayıtlı rota</strong>
-        <p id="flight-route" role="status"></p>
-      </section>
-      <div id="panel-content"></div>
-      <button id="open-flight-chat" type="button">Uçuş Asistanı ↗</button>
-
-<dialog id="flight-chat-dialog" aria-labelledby="flight-chat-title">
-  <div class="flight-chat-header">
-    <strong id="flight-chat-title">Uçuş Asistanı</strong>
-    <button id="close-flight-chat" type="button" aria-label="Sohbeti kapat">×</button>
-  </div>
-  <section aria-label="Uçuş Asistanı">
-      <div id="flight-chat-history"
-     style="max-height:220px; overflow-y:auto; white-space:pre-wrap"></div>
-        <label for="assistant-question">Uçuş hakkında sorun</label>
-        <textarea id="assistant-question" rows="3" maxlength="1200"
-          placeholder="Örneğin: Son iki ölçüm arasında ne değişti?"
-          style="width:100%;padding:10px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--edge);border-radius:7px;resize:vertical"></textarea>
-        
-        <button id="assistant-ask" type="button">Gönder</button>
-        <p id="assistant-answer" role="status"></p>
-      </section>
-      </dialog>
-      <button id="follow-aircraft" type="button" hidden>
-  Canlı takip et
-</button>
-      <div id="flight-sessions" hidden></div>
-      <section id="replay" hidden aria-label="Geçmiş uçuş oynatma">
-        <button id="replay-play" type="button">Oynat</button>
-        <input id="replay-time" type="range" min="0" aria-label="Kayıtlı konum">
-        <output id="replay-reading"></output>
-      </section>
-    </aside>
-  </div>
-
-  </main>
-  <footer id="details" role="status">
-    Bilgilerini ve geçmişini görmek için bir uçağa tıkla.
-  </footer>
-`
+import {
+  FRESH_MS, PRUNE_MS, MAX_ARCHIVE_MARKERS,
+  type AircraftItem, type FlightObservation, type FlightSession, type ViewMode,
+} from './types'
+import { $, renderLayout } from './layout'
+import { formatTime, fromLocalInput, toLocalInput } from './time'
+import { flightInfo, flightMetrics, hasPosition, isFresh, positionTime } from './flight-data'
+import { createAircraftIcon as buildAircraftIcon } from './aircraft-icon'
+import { renderFlightChat, resetAssistantPanel, setupChats } from './chat'
 
 // =====================================================
 // HTML ELEMANLARI
 // =====================================================
 
-const $ = <T extends HTMLElement>(selector: string): T => {
-  const element = document.querySelector<T>(selector)
-
-  if (!element) {
-    throw new Error(`HTML elemanı bulunamadı: ${selector}`)
-  }
-
-  return element
-}
+renderLayout(document.querySelector<HTMLDivElement>('#app')!)
 
 const status = $<HTMLDivElement>('#status')
 const liveStatus = $<HTMLDivElement>('#live-status')
@@ -229,11 +53,13 @@ const archiveLoad = $<HTMLButtonElement>('#archive-load')
 // HARİTA
 // =====================================================
 
-const map = L.map('map', { worldCopyJump: true }).fitWorld()
+const map = L.map('map', { worldCopyJump: true, zoomControl: false }).fitWorld()
+L.control.zoom({ position: 'topleft' }).addTo(map)
 
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' ,
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  subdomains: 'abcd',
+  maxZoom: 20,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcıları &copy; <a href="https://carto.com/attributions">CARTO</a>',
 }).addTo(map)
 
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe(map.getContainer())
@@ -272,30 +98,6 @@ const MAX_TRAIL_GAP_MS = 15 * 60 * 1000
 // TARİH VE ZAMAN
 // =====================================================
 
-function formatTime(value: string | null): string {
-  return value
-    ? new Date(value).toLocaleString('tr-TR', { timeZone: TURKEY_TIME_ZONE })
-    : 'Bilinmiyor'
-}
-
-// Arşiv saatleri tarayıcının değil Türkiye'nin saatiyle (sabit UTC+3) yorumlanır.
-const TURKEY_TIME_ZONE = 'Europe/Istanbul'
-const TURKEY_OFFSET_MS = 3 * 60 * 60 * 1000
-
-function toLocalInput(value: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const shifted = new Date(value.getTime() + TURKEY_OFFSET_MS)
-
-  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
-    + `T${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`
-}
-
-function fromLocalInput(value: string): Date {
-  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)
-    ? new Date(`${value}:00+03:00`)
-    : new Date(Number.NaN)
-}
-
 const today = fromLocalInput(`${toLocalInput(new Date()).slice(0, 10)}T00:00`)
 
 archiveFrom.value = toLocalInput(today)
@@ -307,14 +109,6 @@ archiveTo.value = toLocalInput(tomorrow)
 // =====================================================
 // KONUM DOĞRULAMA
 // =====================================================
-
-function positionTime(flight: FlightObservation): number {
-  const time = flight.positionUpdatedAtUtc
-    ? Date.parse(flight.positionUpdatedAtUtc)
-    : NaN
-
-  return Number.isFinite(time) ? time : -Infinity
-}
 
 let latestLivePosition = 0
 function updateFreshness(): void {
@@ -329,103 +123,16 @@ function updateFreshness(): void {
     : 'Henüz konum alınmadı'
 }
 window.setInterval(updateFreshness, 1000)
-function isFresh(flight: FlightObservation): boolean {
-  const age = Date.now() - positionTime(flight)
-
-  return Number.isFinite(age)
-    && age >= -60_000
-    && age <= FRESH_MS
-}
-
-function hasPosition(flight: FlightObservation): boolean {
-  return Number.isFinite(flight.latitude)
-    && Number.isFinite(flight.longitude)
-    && Math.abs(flight.latitude) <= 90
-    && Math.abs(flight.longitude) <= 180
-}
-
 // =====================================================
 // UÇUŞ BİLGİLERİ
 // =====================================================
-
-function flightInfo(flight: FlightObservation): string {
-  const a = flight.barometricAltitudeMeters
-  const s = flight.groundSpeedMetersPerSecond
-  const t = flight.trackDegrees
-
-  const altitude =
-    typeof a === 'number' && Number.isFinite(a)
-      ? `${Math.round(a).toLocaleString('tr-TR')} m`
-      : 'Bilinmiyor'
-
-  const speed =
-    typeof s === 'number' && Number.isFinite(s)
-      ? `${Math.round(s * 3.6)} km/sa`
-      : 'Bilinmiyor'
-
-  const direction =
-    typeof t === 'number' && Number.isFinite(t)
-      ? `${Math.round(((t % 360) + 360) % 360)}°`
-      : 'Bilinmiyor'
-
-  const ground =
-    flight.onGround === true
-      ? 'Yerde'
-      : flight.onGround === false
-        ? 'Havada'
-        : 'Bilinmiyor'
-
-  return `Barometrik yükseklik: ${altitude} · Yer hızı: ${speed}`
-    + ` · Hareket yönü: ${direction} · Durum: ${ground}`
-}
 
 // =====================================================
 // UÇAK İKONLARI
 // =====================================================
 
-function createAircraftIcon(
-  flight: FlightObservation,
-  stale: boolean,
-): L.DivIcon {
-  const color = flight.icao24 === selectedIcao24 ? '#ffc56c' : stale ? '#a4aeb4' : '#ff565e'
-  const heading = flight.trackDegrees
-
-  const hasHeading =
-    typeof heading === 'number'
-    && Number.isFinite(heading)
-
-  const rotation = hasHeading
-    ? ((heading % 360) + 360) % 360
-    : 0
-
-  const shape = hasHeading
-    ? `<path d="M12 2 L14 10 L22 15 L22 18 L14 15
-        L14 20 L17 22 L17 23 L12 21 L7 23 L7 22
-        L10 20 L10 15 L2 18 L2 15 L10 10 Z" />`
-    : '<circle cx="12" cy="12" r="6" />'
-
-  return L.divIcon({
-    className: '',
-    html: `
-      <svg xmlns="http://www.w3.org/2000/svg"
-        width="30" height="30" viewBox="0 0 24 24"
-        aria-hidden="true"
-        style="
-          display:block;
-          transform:rotate(${rotation}deg);
-          transform-origin:center;
-          fill:${color};
-          stroke:#101819;
-          stroke-width:1;
-          stroke-linejoin:round;
-        ">
-        ${shape}
-      </svg>
-    `,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-    tooltipAnchor: [0, -15],
-  })
+function createAircraftIcon(flight: FlightObservation, stale: boolean): L.DivIcon {
+  return buildAircraftIcon(flight, stale, flight.icao24 === selectedIcao24)
 }
 
 // =====================================================
@@ -451,15 +158,15 @@ function renderLiveTrail(): void {
   // Tek noktayı da görünür kıl.
   L.circleMarker(coordinates[0], {
     radius: 5,
-    color: '#22d3ee',
-    fillColor: '#22d3ee',
+    color: '#fbbf24',
+    fillColor: '#fbbf24',
     fillOpacity: 1,
   }).addTo(liveTrailLayer)
 
   if (coordinates.length >= 2) {
     L.polyline(coordinates, {
-      color: '#22d3ee',
-      weight: 4,
+      color: '#fbbf24',
+      weight: 3,
       opacity: 0.95,
     }).addTo(liveTrailLayer)
   }
@@ -555,11 +262,6 @@ function selectMarker(next: string | null): void {
       item.marker.setZIndexOffset(id === next ? 1000 : 0)
     }
   }
-}
-
-function resetAssistantPanel(): void {
-  assistantAnswer.textContent = ''
-  assistantAsk.disabled = false
 }
 
 function clearSelection(): void {
@@ -670,6 +372,16 @@ const worldButton = $<HTMLButtonElement>('#scope-world')
 const istanbulButton = $<HTMLButtonElement>('#scope-istanbul')
 function switchScope(next: boolean): void {
   if (mode !== 'live' || istanbulView === next) return
+  // İstanbul rota listesi (~400 KB) yalnızca ilk kez gerektiğinde indirilir.
+  if (next && !routeCatalogLoaded()) {
+    istanbulButton.disabled = true
+    status.textContent = 'İstanbul rotaları yükleniyor…'
+    loadRouteCatalog()
+      .then(() => switchScope(true))
+      .catch(() => { status.textContent = 'İstanbul rotaları yüklenemedi.' })
+      .finally(() => { istanbulButton.disabled = false })
+    return
+  }
   if (next) worldCamera = { center: map.getCenter(), zoom: map.getZoom(), region: activeRegion }
   expandedRoute = ''
   istanbulView = next
@@ -684,19 +396,15 @@ function switchScope(next: boolean): void {
 }
 worldButton.onclick = () => switchScope(false)
 istanbulButton.onclick = () => switchScope(true)
+// Fare butona gelince listeyi önceden indirmeye başla.
+istanbulButton.addEventListener('pointerenter', () => void loadRouteCatalog().catch(() => {}), { once: true })
 let activeRegion = ''
 let regionGroups = new Map<string, RegionGroup>()
 const regionPicker = document.createElement('select')
 regionPicker.className = 'flight-region-picker'
 regionPicker.setAttribute('aria-label', 'Uçuş bölgesi')
 regionPicker.add(new Option('Tüm bölgeler', ''))
-const regionControl = new L.Control({ position: 'topright' })
-regionControl.onAdd = () => {
-  L.DomEvent.disableClickPropagation(regionPicker)
-  L.DomEvent.disableScrollPropagation(regionPicker)
-  return regionPicker
-}
-regionControl.addTo(map)
+$('#region-slot').append(regionPicker)
 
 function openRegion(name: string): void {
   expandedRoute = ''
@@ -750,6 +458,25 @@ function refreshRegionMarkers(overview: boolean): void {
       clusterMarkers.delete(name)
     }
   }
+}
+
+// Durum kartı: büyük sayılar + kısa açıklama satırı.
+function renderStatus(stats: [number, string][], notes: string[]): void {
+  const grid = document.createElement('div')
+  grid.className = 'status-stats'
+  for (const [value, label] of stats) {
+    const stat = document.createElement('div')
+    const number = document.createElement('strong')
+    number.textContent = value.toLocaleString('tr-TR')
+    const caption = document.createElement('span')
+    caption.textContent = label
+    stat.append(number, caption)
+    grid.append(stat)
+  }
+  const note = document.createElement('p')
+  note.className = 'status-note'
+  note.textContent = notes.filter(Boolean).join(' · ')
+  status.replaceChildren(grid, ...(note.textContent ? [note] : []))
 }
 
 function refreshVisibility(): void {
@@ -856,27 +583,27 @@ function refreshVisibility(): void {
   const count = mode === 'live' ? liveCount : visible.length
   
   if (mode === 'live') {
-    status.textContent =
-            activeRegion
-        ? `${activeRegion} · ${regionGroups.get(activeRegion)?.points.length ?? 0} güncel uçak · Son 10 dakika`
-        : `${count} güncel uçak · ${regionGroups.size} ${istanbulView ? 'kıta' : 'bölge'} · Son 10 dakika`
-    if (istanbulView) status.textContent += ' · ' + (hubFilter || 'IST + SAW') + ' · Kayıtlı çağrı kodu rotası'
+    renderStatus(
+      activeRegion
+        ? [[regionGroups.get(activeRegion)?.points.length ?? 0, 'güncel uçak']]
+        : [[count, 'güncel uçak'], [regionGroups.size, istanbulView ? 'kıta' : 'bölge']],
+      [
+        activeRegion,
+        istanbulView ? (hubFilter || 'IST + SAW') + ' · kayıtlı çağrı kodu rotası' : '',
+        'Son 10 dakika',
+      ],
+    )
   } else if (!archiveLoaded) {
     status.textContent =
       'Geçmiş kayıtları görmek için tarih aralığı seçip Kayıtları getir.'
   } else {
-    status.textContent =
-      `${count} uçak gösteriliyor · Eşleşen: ${matched.length}`
-      + (
-        matched.length > MAX_ARCHIVE_MARKERS
-          ? ' · İlk 100 gösteriliyor, aramayla daralt.'
-          : ''
-      )
-      + (
-        archiveTruncated
-          ? ' · API sonucu 1000 kayıtla sınırlı.'
-          : ''
-      )
+    renderStatus(
+      [[count, 'gösterilen'], [matched.length, 'eşleşen']],
+      [
+        matched.length > MAX_ARCHIVE_MARKERS ? 'İlk 100 gösteriliyor, aramayla daralt.' : '',
+        archiveTruncated ? 'API sonucu 1000 kayıtla sınırlı.' : '',
+      ],
+    )
   }
 
   if (selectedIcao24) {
@@ -1027,9 +754,30 @@ function renderFlightPanel(
 
   panelContent.replaceChildren()
 
+  const metrics = flightMetrics(flight)
+  const stats = document.createElement('div')
+  stats.className = 'panel-stats'
+
+  for (const [name, value] of [
+    ['Yükseklik', metrics.altitude],
+    ['Hız', metrics.speed],
+    ['Yön', metrics.direction],
+  ]) {
+    const stat = document.createElement('div')
+    const label = document.createElement('span')
+    label.textContent = name
+    const text = document.createElement('strong')
+    text.textContent = value
+    stat.append(label, text)
+    stats.append(stat)
+  }
+
+  panelContent.append(stats)
+
   const rows: [string, string][] = [
     ['ICAO24', flight.icao24],
     ['Çağrı kodu', flight.callsign || 'Bilinmiyor'],
+    ['Durum', metrics.ground],
     ['Konum zamanı', formatTime(flight.positionUpdatedAtUtc)],
     [
       'Veri türü',
@@ -1037,8 +785,7 @@ function renderFlightPanel(
         ? 'Arşiv gözlemi'
         : 'Canlı takip',
     ],
-    ['Enlem', flight.latitude.toFixed(5)],
-    ['Boylam', flight.longitude.toFixed(5)],
+    ['Konum', `${flight.latitude.toFixed(4)}, ${flight.longitude.toFixed(4)}`],
   ]
 
   for (const [name, value] of rows) {
@@ -1055,12 +802,6 @@ function renderFlightPanel(
     panelContent.append(row)
   }
 
-  const metrics = document.createElement('p')
-  metrics.className = 'panel-metrics'
-  metrics.textContent = flightInfo(flight)
-
-  panelContent.append(metrics)
-  
 followAircraft.hidden = mode !== 'live'
 
 followAircraft.disabled =
@@ -1165,8 +906,9 @@ function drawFlightSession(
   const finish = () => {
     if (segment.length >= 2) {
       L.polyline(segment, {
-        color: '#f97316',
-        weight: 4,
+        color: '#fbbf24',
+        weight: 3,
+        opacity: 0.9,
       }).addTo(historyLayer)
 
       parts++
@@ -1203,9 +945,11 @@ function drawFlightSession(
 
   for (const point of points) {
     L.circleMarker(point, {
-      radius: 4,
-      color: '#f97316',
-      fillOpacity: 1,
+      radius: 2.5,
+      weight: 0,
+      color: '#fbbf24',
+      fillColor: '#fbbf24',
+      fillOpacity: 0.9,
     }).addTo(historyLayer)
   }
 
@@ -1307,13 +1051,13 @@ function renderFlightSessions(
 // =====================================================
 
 interface RouteAirport {
-  name?: string
-  iata_code?: string
-  icao_code?: string
+  name?: string | null
+  iata?: string | null
+  icao?: string | null
 }
 
-function airportLabel(airport?: RouteAirport): string {
-  const code = airport?.iata_code || airport?.icao_code
+function airportLabel(airport?: RouteAirport | null): string {
+  const code = airport?.iata || airport?.icao
   return [airport?.name, code].filter(Boolean).join(' · ') || 'Bilinmiyor'
 }
 
@@ -1333,12 +1077,14 @@ async function showRoute(flight: FlightObservation, version: number): Promise<vo
   }
   panel.textContent = 'Rota aranıyor…'
   try {
-    const response = await fetch('https://api.adsbdb.com/v0/callsign/' + callsign, {
+    // API rotayı adsbdb'den sorgular ve sunucu tarafında önbelleğe alır.
+    const response = await fetch('/api/routes/' + encodeURIComponent(callsign), {
       signal: AbortSignal.timeout(8000),
     })
     if (!response.ok && response.status !== 404) throw new Error()
-    const data = response.ok ? await response.json() : null
-    const route = data?.response?.flightroute
+    const route = response.ok
+      ? await response.json() as { origin?: RouteAirport | null, destination?: RouteAirport | null }
+      : null
     const text = route?.origin || route?.destination
       ? airportLabel(route.origin) + ' → ' + airportLabel(route.destination)
       : 'Bu çağrı kodu için rota kaydı bulunamadı.'
@@ -1656,6 +1402,7 @@ connection.on(
   (flight: FlightObservation) => {
     liveMessageCount++
 
+    liveStatus.dataset.state = 'ok'
     liveStatus.textContent =
       `Canlı bağlantı açık · ${liveMessageCount} mesaj alındı`
       + ` · Son: ${new Date().toLocaleTimeString('tr-TR')}`
@@ -1669,12 +1416,14 @@ connection.on(
 )
 
 connection.onreconnecting(() => {
-  liveStatus.textContent =
+  liveStatus.dataset.state = 'warn'
+    liveStatus.textContent =
     'Canlı bağlantı kesildi; yeniden bağlanılıyor...'
 })
 
 connection.onreconnected(() => {
-  liveStatus.textContent =
+  liveStatus.dataset.state = 'ok'
+    liveStatus.textContent =
     'Canlı bağlantı yeniden kuruldu.'
 
   if (mode === 'live') {
@@ -1683,7 +1432,8 @@ connection.onreconnected(() => {
 })
 
 connection.onclose(() => {
-  liveStatus.textContent =
+  liveStatus.dataset.state = 'down'
+    liveStatus.textContent =
     'Canlı bağlantı kapandı; yeniden denenecek.'
 
   window.setTimeout(
@@ -1707,6 +1457,7 @@ async function startLive(): Promise<void> {
   try {
     await connection.start()
 
+    liveStatus.dataset.state = 'ok'
     liveStatus.textContent =
       'Canlı bağlantı açık; yeni Kafka mesajı bekleniyor.'
   } catch (error) {
@@ -1715,6 +1466,7 @@ async function startLive(): Promise<void> {
       error,
     )
 
+    liveStatus.dataset.state = 'down'
     liveStatus.textContent =
       'Canlı bağlantı kurulamadı; yeniden denenecek.'
 
@@ -1813,182 +1565,13 @@ followAircraft.addEventListener('click', () => {
     + `${selected.flight.callsign || selected.flight.icao24}`
     + ` · İz: ${liveTrailPoints.length} gerçek konum. Yeni veriler bekleniyor.`
 })
-const mapChat = document.querySelector<HTMLDialogElement>('#map-chat-dialog')!
-const mapChatMessages = document.querySelector<HTMLElement>('#map-chat-messages')!
-const mapChatInput = document.querySelector<HTMLInputElement>('#map-chat-input')!
-const mapChatForm = document.querySelector<HTMLFormElement>('#map-chat-form')!
 
-document.querySelector('#open-map-chat')!.addEventListener('click', () => {
-  mapChat.showModal()
-  mapChatInput.focus()
-})
-
-document.querySelector('#close-map-chat')!.addEventListener('click', () => {
-  mapChat.close()
-})
-
-function addMapChatMessage(text: string, mine = false): void {
-  const bubble = document.createElement('div')
-  bubble.className = mine ? 'chat-bubble chat-mine' : 'chat-bubble chat-reply'
-  bubble.textContent = text
-  mapChatMessages.append(bubble)
-  if (mapChatMessages.childElementCount > 12) mapChatMessages.firstElementChild?.remove()
-  mapChatMessages.scrollTop = mapChatMessages.scrollHeight
-}
-
-const assistantSessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-  byte => byte.toString(16).padStart(2, '0')).join('')
-
-function assistantError(error: unknown, fallback: string): string {
-  if (error instanceof DOMException && error.name === 'TimeoutError') return 'Asistan sorgusu zaman aşımına uğradı.'
-  return error instanceof Error && !(error instanceof TypeError) && !(error instanceof SyntaxError)
-    ? error.message : fallback
-}
-const supportSend = mapChatForm.querySelector<HTMLButtonElement>('button')!
-
-mapChatForm.addEventListener('submit', async event => {
-  event.preventDefault()
-  const question = mapChatInput.value.trim()
-  if (!question || supportSend.disabled) return
-
-  supportSend.disabled = true
-  supportSend.textContent = 'Yanıtlanıyor…'
-  addMapChatMessage(question, true)
-  mapChatInput.value = ''
-  try {
-    const response = await fetch('/assistant/support', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, sessionId: assistantSessionId }),
-      signal: AbortSignal.timeout(95000),
-    })
-    const result = await response.json()
-    if (!response.ok || typeof result.answer !== 'string' || !result.answer.trim()) {
-      throw new Error(result.error || 'Destek hattından yanıt alınamadı.')
-    }
-    addMapChatMessage(result.answer)
-  } catch (error) {
-    addMapChatMessage(assistantError(error, 'Destek servisine ulaşılamadı.'))
-  } finally {
-    supportSend.disabled = false
-    supportSend.textContent = 'Gönder'
-    if (mapChat.open) mapChatInput.focus()
-  }
-})
-
-const assistantAsk = $<HTMLButtonElement>('#assistant-ask')
-const assistantAnswer = $<HTMLElement>('#assistant-answer')
-type ChatTurn = { question: string; answer: string }
-const flightChats = new Map<string, ChatTurn[]>()
-const chatDialog = document.querySelector<HTMLDialogElement>('#flight-chat-dialog')!
-const chatTitle = document.querySelector<HTMLElement>('#flight-chat-title')!
-const chatHistory = document.querySelector<HTMLElement>('#flight-chat-history')!
-
-document.querySelector('#open-flight-chat')!.addEventListener('click', () => {
-  if (!selectedIcao24) return
-
-  const flight = aircraft.get(selectedIcao24)?.flight
-  chatTitle.textContent = `Uçuş Asistanı · ${flight?.callsign?.trim() || selectedIcao24}`
-
-  chatDialog.showModal()
-  renderFlightChat(selectedIcao24)
-  assistantQuestion.focus()
-})
-
-document.querySelector('#close-flight-chat')!.addEventListener('click', () => {
-  chatDialog.close()
-})
-
-function flightChatKey(icao24: string): string {
-  return [mode, icao24, mode === 'archive' ? [archiveFrom.value, archiveTo.value].join('|') : ''].join('/')
-}
-
-function renderFlightChat(icao24: string): void {
-  const turns = flightChats.get(flightChatKey(icao24)) ?? []
-  chatHistory.replaceChildren()
-
-  for (const turn of turns) {
-    const question = document.createElement('div')
-    question.className = 'chat-bubble chat-mine'
-    question.textContent = turn.question
-
-    const answer = document.createElement('div')
-    answer.className = 'chat-bubble chat-reply'
-    answer.textContent = turn.answer
-
-    chatHistory.append(question, answer)
-  }
-
-  chatHistory.scrollTop = chatHistory.scrollHeight
-}
-
-const assistantQuestion = $<HTMLTextAreaElement>('#assistant-question')
-
-assistantAsk.addEventListener('click', async () => {
-  const question = assistantQuestion.value.trim()
-  if (!question) {
-    assistantQuestion.focus()
-    assistantAnswer.textContent = 'Bir soru yaz.'
-    return
-  }
-  const item = selectedIcao24 && aircraft.get(selectedIcao24)
-  if (!item) return
-  const version = selectionVersion
-  const current = item.flight
-  const end = positionTime(current)
-  const samples = [...activeSessions.flatMap(session => session.observations), current]
-    .filter(point => point.icao24 === current.icao24 && positionTime(point) <= end
-      && positionTime(point) >= end - FRESH_MS)
-    .sort((a, b) => positionTime(a) - positionTime(b))
-  // Keep the earliest and latest points even when the session is densely sampled.
-  const unique = [...new Set(samples.map(point => Date.parse(point.positionUpdatedAtUtc ?? '')).filter(Number.isFinite))]
-  const count = Math.min(unique.length, 20)
-  const times = Array.from({ length: count }, (_, index) =>
-    unique[Math.round(index * (unique.length - 1) / Math.max(1, count - 1))]!)
-
-  const key = flightChatKey(current.icao24)
-  assistantAsk.disabled = true
-  const pendingBubble = document.createElement('div')
-  pendingBubble.className = 'chat-bubble chat-mine'
-  pendingBubble.textContent = question
-  chatHistory.append(pendingBubble)
-  chatHistory.scrollTop = chatHistory.scrollHeight
-  assistantQuestion.value = ''
-  assistantQuestion.focus()
-  assistantAnswer.textContent = 'Uçuş gözlemleri sorgulanıyor…'
-  try {
-    const response = await fetch('/assistant/flight', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question, sessionId: assistantSessionId, scope: [archiveFrom.value, archiveTo.value].join('|'),
-        icao24: current.icao24, callsign: current.callsign?.trim(), mode, times,
-      }),
-      signal: AbortSignal.timeout(95000),
-    })
-    const result = await response.json()
-    if (!response.ok || typeof result.answer !== 'string' || !result.answer.trim()) {
-      throw new Error(result.error || 'Uçuş Asistanı yanıt veremedi.')
-    }
-
-    const history = flightChats.get(key) ?? []
-    flightChats.delete(key)
-    flightChats.set(key, [...history, { question, answer: result.answer }].slice(-6))
-    if (flightChats.size > 32) {
-      const oldest = flightChats.keys().next().value
-      if (oldest) flightChats.delete(oldest)
-    }
-    if (version === selectionVersion) {
-      renderFlightChat(current.icao24)
-      assistantAnswer.textContent = ''
-    }
-  } catch (error) {
-    if (version === selectionVersion) {
-      pendingBubble.remove()
-      assistantAnswer.textContent = assistantError(error, 'Uçuş Asistanı servisine ulaşılamadı.')
-    }
-  } finally {
-    if (version === selectionVersion) assistantAsk.disabled = false
-  }
+setupChats({
+  selectedFlight: () => (selectedIcao24 ? aircraft.get(selectedIcao24)?.flight : undefined),
+  selectionVersion: () => selectionVersion,
+  mode: () => mode,
+  archiveScope: () => [archiveFrom.value, archiveTo.value].join('|'),
+  activeSessions: () => activeSessions,
 })
 
 closePanel.addEventListener('click', clearSelection)

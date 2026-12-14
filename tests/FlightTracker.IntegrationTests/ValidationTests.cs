@@ -18,6 +18,8 @@ public sealed class ValidationTests(ApiFactory factory)
     [InlineData("api/flights/archive?fromUtc=2026-10-01T00%3A00%3A00Z&toUtc=2026-10-14T00%3A00%3A00Z")]
     [InlineData("api/flights/archive?fromUtc=2026-10-13T21%3A00%3A00Z&toUtc=2026-10-14T21%3A00%3A00Z&limit=1001")]
     [InlineData("api/flights/by-callsign/TOO-LONG-CALLSIGN")]
+    [InlineData("api/routes/A")]
+    [InlineData("api/routes/TOO-LONG-CALLSIGN")]
     public async Task Get_RejectsInvalidInput(string url)
     {
         using var response = await _client.GetAsync(url);

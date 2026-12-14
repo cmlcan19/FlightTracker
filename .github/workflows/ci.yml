@@ -69,7 +69,7 @@ jobs:
         run: node --test tools/flight-assistant.test.mjs
 
   frontend:
-    name: Frontend build
+    name: Frontend build and smoke tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -87,6 +87,22 @@ jobs:
 
       - name: Type check and build
         run: npm run build
+
+      # Playwright smoke tests run the production build with a mocked API,
+      # so no backend, Kafka or PostgreSQL is needed.
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke tests (Playwright)
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+          if-no-files-found: ignore
 
   docker:
     name: Docker images build

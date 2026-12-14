@@ -129,7 +129,7 @@ The Compose configuration binds frontend port **80** and direct API port **5050*
 
 Compose health checks gate start-up: the API is healthy once `/readyz` answers (PostgreSQL reachable), the assistant once its `/healthz` answers, and the frontend and producer wait for them. `docker compose ps` shows the health state of each service.
 
-> **External service:** when you select an aircraft, the browser looks up its route (origin and destination) directly from the public [adsbdb](https://www.adsbdb.com/) API by callsign (`https://api.adsbdb.com/v0/callsign/...`). This request goes from the user's browser to adsbdb, not through the API, and results are cached in the page for 10 minutes. If adsbdb is unreachable the panel shows that the route service is unavailable; the rest of the app is unaffected.
+> **External service:** when you select an aircraft, its route (origin and destination) is looked up by callsign from the public [adsbdb](https://www.adsbdb.com/) API. The browser calls `GET /api/routes/{callsign}`; the API queries adsbdb (base URL configurable via `RouteLookup:BaseUrl`) and caches found routes for 1 hour and unknown callsigns for 15 minutes. If adsbdb is unreachable the endpoint returns 502 and the panel shows that the route service is unavailable; the rest of the app is unaffected.
 
 > **Data persistence:** The database uses persistent Docker storage. Do not run `docker compose down -v` unless you intentionally want to delete volume data. PostgreSQL initialization scripts are generally applied on first database initialization, not on each container restart.
 
@@ -178,6 +178,7 @@ The last three successful turns are held for up to 30 minutes of inactivity, wit
 | --- | --- |
 | GET /api/flights/statistics/current | Current total, airborne, on ground, unknown, and latest position time |
 | GET /api/flights/by-callsign/{callsign} | Up to ten matching recent aircraft observations |
+| GET /api/routes/{callsign} | Registered route (origin and destination airports) for a callsign, looked up from adsbdb and cached; 404 if unknown, 502 if adsbdb is unreachable |
 | POST /api/flights/statistics/istanbul | Counts distinct airborne aircraft for four static callsign lists: istArrivals, istDepartures, sawArrivals, and sawDepartures |
 | POST /api/flights/statistics/range | Required from and to as YYYY-MM-DD. Optional callsign, icao24, routeCallsigns, and includeHistory |
 | POST /api/flights/statistics/compare | JSON body with first and second range objects. Returns both sets of metrics |
@@ -267,7 +268,17 @@ The integration tests use Testcontainers to start a throwaway PostgreSQL 17 cont
 
 `dotnet test FlightTracker.slnx` runs both projects.
 
-**Continuous integration:** `.github/workflows/ci.yml` runs on every push to `main` and on pull requests: .NET build, unit tests, integration tests, assistant tests, the frontend type check and build, and a Compose image build.
+**Frontend smoke tests** (Playwright; no backend needed, the API is mocked in the browser):
+
+```powershell
+cd frontend
+npx playwright install chromium   # first time only
+npm run test:e2e
+```
+
+The tests build the frontend, serve it with `vite preview` and check the live map, aircraft panel and route, search, the Istanbul view, the archive tab and the support chat on desktop and mobile viewports.
+
+**Continuous integration:** `.github/workflows/ci.yml` runs on every push to `main` and on pull requests: .NET build, unit tests, integration tests, assistant tests, the frontend type check, build and Playwright smoke tests, and a Compose image build.
 
 **Assistant tests:**
 

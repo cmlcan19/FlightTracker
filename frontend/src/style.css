@@ -1,195 +1,284 @@
+/* =====================================================
+   FlightTracker – sade, koyu arayüz
+   Tek vurgu rengi (mint), seçim rengi (amber).
+   ===================================================== */
 :root {
   color-scheme: dark;
-  --base: #101516;
-  --panel: #181e20;
-  --edge: #354043;
-  --muted: #a9b6b9;
-  --mint: #60efda;
-  font: 15px/1.45 Inter, "Segoe UI", sans-serif;
-  color: #edf4f3;
-  background: var(--base);
+  --bg: #0a0e13;
+  --surface: #11161d;
+  --surface-2: #161c24;
+  --surface-3: #1d2530;
+  --glass: rgba(14, 19, 26, .86);
+  --line: rgba(255, 255, 255, .07);
+  --line-strong: rgba(255, 255, 255, .12);
+  --text: #e8edf2;
+  --muted: #8a96a3;
+  --faint: #5d6976;
+  --accent: #5eead4;
+  --accent-ink: #052421;
+  --accent-soft: rgba(94, 234, 212, .12);
+  --select: #fbbf24;
+  --stale: #7b8794;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --shadow: 0 10px 40px rgba(0, 0, 0, .45), 0 1px 0 rgba(255, 255, 255, .04) inset;
+  font: 14px/1.5 Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
-#app { height: 100dvh; min-height: 420px; display: flex; flex-direction: column; }
-header, .panel-header, .panel-row, .view-tabs, .legend { display: flex; align-items: center; }
-header { gap: 24px; padding: 16px 24px; border-bottom: 1px solid var(--edge); }
-h1 { display: flex; align-items: center; font-size: 23px; letter-spacing: -.055em; }
-h1 span { color: var(--mint); }
-.radar {
-  display: inline-block; width: 30px; height: 30px; margin-right: 10px;
-  border: 1px solid var(--mint); border-radius: 50%;
-  background: repeating-radial-gradient(circle, transparent 0 5px, #60efda66 6px 7px),
-    conic-gradient(from 35deg, #60efdaaa, transparent 25%, transparent);
-}
-button, input, select { font: inherit; font-size: 14px; }
-button, input, select, .view-tabs {
-  border: 1px solid var(--edge); border-radius: 7px; background: var(--panel); color: inherit;
-}
-button { cursor: pointer; padding: 8px 12px; font-weight: 600; }
-button:hover { background: #293435; }
-button:disabled { opacity: .55; cursor: wait; }
-:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
-.view-tabs { padding: 3px; gap: 2px; }
-.view-tabs button { border: 0; background: transparent; color: var(--muted); }
-.view-tabs .active, .view-tabs button:hover { color: #e5fffa; background: #304340; }
-#refresh { margin-left: auto; }
-main { display: grid; grid-template-columns: clamp(245px, 22vw, 320px) 1fr; flex: 1; min-height: 0; }
-.console { overflow: auto; padding: 25px 20px; border-right: 1px solid var(--edge); }
-.search-bar { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
-.search-bar label { font-size: 20px; font-weight: 650; letter-spacing: -.03em; }
-#clear-search { grid-column: 2; grid-row: 1; background: transparent; border: 0; color: var(--mint); font-size: 12px; }
-input, select { width: 100%; min-width: 0; padding: 10px; }
-#flight-search { grid-column: 1 / -1; grid-row: 2; }
-#archive-controls { display: grid; gap: 12px; margin-top: 20px; }
-#archive-controls label, #flight-sessions label { display: grid; gap: 4px; font-size: 13px; }
-#archive-load, #follow-aircraft { background: var(--mint); color: #092522; border: 0; }
-.archive-help, #status, #live-status, footer, .legend, .panel-row span { font-size: 13px; color: var(--muted); }
-#status { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--edge); color: #e2e9e8; }
-#live-status { margin-top: 9px; }
-.legend { flex-wrap: wrap; gap: 10px; margin-top: 18px; font-size: 11px; }
-.legend span::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: #ff565e; }
-.legend span:nth-child(2)::before { background: #a4aeb4; }
-.legend span:last-child::before { background: #ffc56c; }
-.map-area { position: relative; min-width: 0; min-height: 0; }
-#map { width: 100%; height: 100%; background: #171c1f; }
-#map .leaflet-tile-pane { filter: grayscale(1) invert(1) brightness(1.18) contrast(.86); }
-#map .leaflet-bar a, #map .leaflet-control-attribution { background: var(--panel); color: #dfe9e7; }
-#map .leaflet-control-attribution a { color: var(--mint); }
-#map .leaflet-tooltip { background: var(--base); border-color: var(--edge); color: white; }
-#flight-panel { position: absolute; z-index: 800; top: 14px; right: 14px; width: min(320px, calc(100% - 70px)); max-height: calc(100% - 38px); overflow: auto; background: var(--base); border: 1px solid var(--edge); border-top: 2px solid #ffc56c; border-radius: 10px; padding: 16px; box-shadow: 0 8px 28px #0006; }
-.panel-header, .panel-row { justify-content: space-between; gap: 8px; }
-.panel-header h2 { font-size: 21px; overflow-wrap: anywhere; }
-.panel-row { padding: 8px 0; border-bottom: 1px solid var(--edge); }
-.panel-row strong { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
-.panel-metrics { color: var(--muted); margin: 12px 0; font-size: 13px; }
-#follow-aircraft, #flight-sessions select { width: 100%; margin-top: 8px; }
-#flight-sessions { margin-top: 15px; }
-footer { padding: 8px 20px; border-top: 1px solid var(--edge); }
 [hidden] { display: none !important; }
-@media (max-width: 700px) {
-  header { padding: 10px 14px; gap: 7px; flex-wrap: wrap; }
-  h1 { font-size: 20px; }
-  .view-tabs { order: 3; width: 100%; }
-  .view-tabs button { flex: 1; }
-  main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .console { border: 0; padding: 8px 14px; max-height: 30dvh; }
-  .search-bar { grid-template-columns: auto minmax(0,1fr) auto; }
-  .search-bar label { font-size: 14px; }
-  #flight-search, #clear-search { grid-row: 1; }
-  #flight-search { grid-column: 2; }
-  #clear-search { grid-column: 3; }
-  #status, #live-status, .legend { margin-top: 5px; }
-  #status { padding: 0; border: 0; }
-  footer { padding: 6px 14px; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
 }
-#open-flight-chat {
-  margin-block: 8px;
-  padding: 8px 14px;
-  border: 1px solid #38716b;
-  border-radius: 20px;
-  background: #152b29;
-  color: #79e8d8;
-  cursor: pointer;
+.icon { flex: none; }
+
+#app { height: 100dvh; min-height: 420px; display: flex; flex-direction: column; }
+
+/* ---------- Kontroller ---------- */
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface-2); font-weight: 550; font-size: 13px; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+button:hover { background: var(--surface-3); border-color: rgba(255, 255, 255, .18); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+button.primary:hover { background: #7ff0de; }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+button.ghost:hover { background: var(--surface-2); color: var(--text); }
+.icon-btn {
+  width: 34px; height: 34px; padding: 0; border-color: transparent;
+  background: transparent; color: var(--muted);
+}
+.icon-btn:hover { color: var(--text); background: var(--surface-3); }
+input, select, textarea {
+  width: 100%; min-width: 0; padding: 9px 12px; font-size: 13px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface-2); outline: none; transition: border-color .15s, box-shadow .15s;
+}
+input:hover, select:hover, textarea:hover { border-color: rgba(255, 255, 255, .18); }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+select { appearance: none; padding-right: 34px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a96a3' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; }
+select option { background: var(--surface); }
+input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.7); }
+input[type=range] { padding: 0; border: 0; background: none; box-shadow: none; accent-color: var(--select); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
+
+/* ---------- Üst çubuk ---------- */
+.topbar {
+  display: flex; align-items: center; gap: 20px; height: 56px; padding: 0 16px 0 20px;
+  border-bottom: 1px solid var(--line); background: var(--bg); position: relative; z-index: 1000;
+}
+.brand { display: flex; align-items: center; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+.brand span { color: var(--accent); }
+.radar {
+  position: relative; display: inline-block; width: 22px; height: 22px; margin-right: 9px;
+  border: 1.5px solid var(--accent); border-radius: 50%; overflow: hidden;
+  background: radial-gradient(circle, var(--accent) 0 2px, transparent 2.5px);
+}
+.radar::after {
+  content: ''; position: absolute; inset: 0;
+  background: conic-gradient(from 0deg, rgba(94, 234, 212, .55), transparent 28%);
+  animation: sweep 4s linear infinite;
+}
+@keyframes sweep { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .radar::after { animation: none; } }
+
+.view-tabs, .segmented {
+  display: flex; gap: 2px; padding: 3px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--line);
+}
+.view-tabs button, .segmented button {
+  flex: 1; padding: 6px 16px; border: 0; border-radius: 7px; background: transparent; color: var(--muted);
+}
+.view-tabs button:hover, .segmented button:hover { background: transparent; color: var(--text); }
+.view-tabs .active, .view-tabs .active:hover,
+.segmented [aria-pressed=true], .segmented [aria-pressed=true]:hover {
+  background: var(--surface-3); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+}
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+#refresh:disabled .icon { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+/* ---------- Yerleşim ---------- */
+main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; }
+.console {
+  display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 16px;
+  border-right: 1px solid var(--line); background: var(--bg);
 }
 
-#flight-chat-dialog,
-#map-chat-dialog {
-  position: fixed;
-  inset: auto 16px 16px auto;
-  box-sizing: border-box;
-  width: min(380px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  border: 1px solid #38514e;
-  border-radius: 18px;
-  background: #101718;
-  color: #eff7f5;
-  box-shadow: 0 12px 48px #0008;
+/* Arama */
+.search-bar { position: relative; display: flex; align-items: center; }
+.search-bar > .icon { position: absolute; left: 12px; color: var(--faint); pointer-events: none; }
+#flight-search { padding-left: 36px; padding-right: 36px; }
+#flight-search::-webkit-search-cancel-button { display: none; }
+#clear-search {
+  position: absolute; right: 4px; width: 28px; height: 28px; padding: 0;
+  border: 0; background: transparent; color: var(--faint);
+}
+#clear-search:hover { color: var(--text); }
+
+/* Bölge, hub, havalimanı */
+#region-slot:empty { display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { padding: 5px 10px; font-size: 12px; font-weight: 500; border-radius: 99px; background: transparent; color: var(--muted); }
+.chips [aria-pressed=true] { background: var(--accent-soft); border-color: rgba(94, 234, 212, .4); color: var(--accent); }
+#airport-counts { max-height: 38vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+#airport-counts > strong { display: block; padding: 10px 12px 4px; font-size: 13px; }
+#airport-counts table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+#airport-counts th { color: var(--faint); font-weight: 500; font-size: 11px; padding: 4px 3px; text-align: center; }
+#airport-counts thead th[rowspan] { text-align: left; padding-left: 12px; }
+#airport-counts td { padding: 6px 3px; text-align: center; border-top: 1px solid var(--line); color: var(--muted); }
+#airport-counts td:first-child { text-align: left; padding-left: 12px; color: var(--text); overflow-wrap: anywhere; }
+#airport-counts button { min-width: 28px; padding: 2px 7px; font-size: 12px; border-radius: 6px; }
+#airport-counts [aria-expanded=true] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+#airport-counts button[data-aircraft] { margin: 2px; background: transparent; }
+
+/* Arşiv */
+#archive-controls { display: grid; gap: 12px; }
+#archive-controls label { display: grid; gap: 6px; font-size: 12px; font-weight: 550; color: var(--muted); }
+#archive-controls small { font-weight: 400; color: var(--faint); }
+#archive-load { padding: 10px; }
+.archive-help { font-size: 12px; color: var(--faint); }
+
+/* Durum kartı */
+.status-card {
+  margin-top: auto; display: grid; gap: 4px; padding: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+}
+#status { font-size: 13px; font-weight: 550; color: var(--text); }
+.status-stats { display: flex; gap: 22px; }
+.status-stats div { display: grid; }
+.status-stats strong { font-size: 24px; font-weight: 650; letter-spacing: -.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.status-stats span { font-size: 11px; font-weight: 500; color: var(--muted); }
+.status-note { margin-top: 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
+#freshness, #live-status { font-size: 12px; color: var(--muted); }
+#live-status { display: flex; align-items: baseline; gap: 8px; }
+#live-status::before {
+  content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--select); transform: translateY(-1px);
+}
+#live-status[data-state=ok]::before { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, .18); }
+#live-status[data-state=down]::before { background: #f87171; box-shadow: 0 0 0 3px rgba(248, 113, 113, .18); }
+#freshness.delayed { color: var(--select); }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.legend span:nth-child(2)::before { background: var(--stale); }
+.legend span:last-child::before { background: var(--select); }
+
+/* ---------- Harita ---------- */
+.map-area { position: relative; min-width: 0; min-height: 0; }
+#map { width: 100%; height: 100%; background: #0e1013; font: inherit; }
+#map .leaflet-control-zoom { border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); margin: 14px 0 0 14px; }
+#map .leaflet-control-zoom a { width: 34px; height: 34px; line-height: 32px; background: var(--glass); color: var(--text); border-color: var(--line); backdrop-filter: blur(10px); }
+#map .leaflet-control-zoom a:hover { background: var(--surface-3); }
+#map .leaflet-control-attribution { background: rgba(10, 14, 19, .6); color: var(--faint); font-size: 10px; border-top-left-radius: 6px; }
+#map .leaflet-control-attribution a { color: var(--muted); }
+#map .leaflet-tooltip {
+  padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--glass); backdrop-filter: blur(10px); color: var(--text);
+  font-size: 12px; line-height: 1.5; box-shadow: var(--shadow); max-width: 300px; white-space: normal;
+}
+#map .leaflet-tooltip::before { display: none; }
+
+/* Alt bilgi çipi */
+#details {
+  position: absolute; z-index: 700; left: 14px; bottom: 14px; max-width: min(560px, calc(100% - 90px));
+  padding: 7px 12px; border: 1px solid var(--line); border-radius: 99px;
+  background: var(--glass); backdrop-filter: blur(10px);
+  font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-#flight-chat-dialog::backdrop {
-  background: #0003;
+/* ---------- Seçili uçak paneli ---------- */
+#flight-panel {
+  position: absolute; z-index: 800; top: 14px; right: 14px; bottom: 14px;
+  width: min(340px, calc(100% - 28px)); height: fit-content; max-height: calc(100% - 28px); overflow: auto;
+  display: grid; gap: 14px; padding: 16px;
+  background: var(--glass); backdrop-filter: blur(14px);
+  border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow);
 }
+.panel-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.panel-header .icon-btn { margin: -6px -6px 0 0; }
+.eyebrow { display: block; font-size: 11px; font-weight: 550; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.panel-header h2 { margin-top: 2px; font-size: 22px; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.route-card { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); }
+#flight-route { margin-top: 2px; font-size: 13px; font-weight: 550; }
+#panel-content { display: grid; }
+.panel-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.panel-stats div { display: grid; gap: 2px; padding: 9px 10px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line); }
+.panel-stats span { font-size: 11px; color: var(--faint); }
+.panel-stats strong { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.panel-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.panel-row:last-child { border-bottom: 0; }
+.panel-row span { color: var(--muted); }
+.panel-row strong { font-weight: 550; text-align: right; font-variant-numeric: tabular-nums; }
+.panel-actions { display: flex; gap: 8px; }
+.panel-actions button { flex: 1; padding: 9px 12px; }
+#flight-sessions { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+#flight-sessions label { font-size: 11px; font-weight: 550; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+#replay { display: grid; gap: 6px; }
+.replay-row { display: flex; align-items: center; gap: 10px; }
+#replay-play { min-width: 84px; }
+#replay output { font-size: 12px; color: var(--muted); }
 
+/* ---------- Sohbet pencereleri ---------- */
+.chat-dialog {
+  position: fixed; inset: auto 16px 16px auto; width: min(400px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px); margin: 0; padding: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  border: 1px solid var(--line-strong); border-radius: 18px;
+  background: var(--surface); color: var(--text); box-shadow: 0 24px 64px rgba(0, 0, 0, .6);
+}
+.chat-dialog:not([open]) { display: none; }
+.chat-dialog::backdrop { background: rgba(4, 7, 10, .45); }
 .flight-chat-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid #2c3938;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 10px 10px 18px; border-bottom: 1px solid var(--line); font-size: 14px;
 }
-
-#close-flight-chat {
-  padding: 2px 10px;
-  background: transparent;
-  border: 0;
-  color: #d3e2df;
-  font-size: 24px;
-  cursor: pointer;
+#flight-chat-dialog section { display: grid; gap: 10px; padding: 14px; }
+#flight-chat-history, #map-chat-messages {
+  display: flex; flex-direction: column; gap: 8px;
+  height: min(40dvh, 320px); overflow-y: auto; padding: 14px;
 }
-
-#flight-chat-dialog section {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
+#flight-chat-history { padding: 0; }
+#flight-chat-history:empty::before, #map-chat-messages:empty::before {
+  content: 'Henüz mesaj yok. Bir soru yazarak başla.'; margin: auto; font-size: 12px; color: var(--faint);
 }
-
-#flight-chat-history,
-#map-chat-messages {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  height: min(32dvh, 260px);
-  overflow-y: auto;
-  padding: 4px;
-}
-
+#assistant-question { resize: vertical; }
+#assistant-ask { justify-self: end; }
+#assistant-answer { font-size: 12px; color: var(--muted); }
+#assistant-answer:empty { display: none; }
 .chat-bubble {
-  box-sizing: border-box;
-  max-width: 84%;
-  padding: 9px 13px;
-  border-radius: 15px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
+  max-width: 85%; padding: 9px 13px; border-radius: 14px; font-size: 13px;
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45;
 }
+.chat-mine { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
+.chat-reply { align-self: flex-start; background: var(--surface-3); border-bottom-left-radius: 4px; }
+#map-chat-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 
-.chat-mine {
-  align-self: flex-end;
-  background: #60e6d3;
-  color: #082421;
-  border-bottom-right-radius: 4px;
-}
-
-.chat-reply {
-  align-self: flex-start;
-  background: #253132;
-  color: #eff7f5;
-  border-bottom-left-radius: 4px;
-}
-
-#assistant-ask {
-  justify-self: end;
-}
-
-#assistant-answer:empty {
-  display: none;
-}
-#map-chat-form {
-  display: flex;
-  gap: 8px;
-  padding: 12px;
-}
-
-#map-chat-input {
-  flex: 1;
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid #38514e;
-  border-radius: 10px;
-  background: #182122;
-  color: white;
+/* ---------- Mobil ---------- */
+@media (max-width: 760px) {
+  .topbar { height: auto; flex-wrap: wrap; gap: 10px; padding: 10px 12px; }
+  .view-tabs { order: 3; width: 100%; }
+  #open-map-chat span { display: none; }
+  main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .console { max-height: 36dvh; gap: 10px; padding: 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .status-card { margin-top: 0; padding: 10px 12px; }
+  .status-stats strong { font-size: 19px; }
+  .legend { display: none; }
+  #details { display: none; }
+  #flight-panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 62%; border-radius: 18px 18px var(--radius) var(--radius); }
+  #map .leaflet-control-zoom { margin: 10px 0 0 10px; }
+  .chat-dialog { inset: auto 8px 8px 8px; width: auto; }
 }

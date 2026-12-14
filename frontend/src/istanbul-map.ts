@@ -1,15 +1,30 @@
-import catalog from './istanbul-routes.json'
 import type { LatLngTuple } from 'leaflet'
 
-const routes: Record<string, string[]> = catalog.routes
+let routes: Record<string, string[]> = {}
 export const continents: Record<string, { name: string; center: LatLngTuple }> = {
   EU: { name: 'Avrupa', center: [53, 16] }, AS: { name: 'Asya', center: [42, 95] },
   AF: { name: 'Afrika', center: [4, 20] }, NA: { name: 'Kuzey Amerika', center: [44, -103] },
   SA: { name: 'Güney Amerika', center: [-13, -59] }, OC: { name: 'Okyanusya', center: [-23, 136] },
   AN: { name: 'Antarktika', center: [-72, 0] },
 }
-const routeAirports = new Map(Object.entries(catalog.airports).map(([icao, [name, displayCode, code]]) =>
-  [icao, { icao, name, displayCode, continent: continents[code] }] as const))
+type RouteAirport = { icao: string, name: string, displayCode: string, continent: typeof continents[string] }
+let routeAirports = new Map<string, RouteAirport>()
+let catalogPromise: Promise<void> | undefined
+let catalogLoaded = false
+
+export const routeCatalogLoaded = () => catalogLoaded
+
+// Rota kataloğu büyük olduğu için ayrı bir parça olarak, ilk ihtiyaçta yüklenir.
+export function loadRouteCatalog(): Promise<void> {
+  catalogPromise ??= import('./istanbul-routes.json').then(({ default: catalog }) => {
+    routes = catalog.routes as Record<string, string[]>
+    routeAirports = new Map(Object.entries(catalog.airports as Record<string, string[]>).map(([icao, [name, displayCode, code]]) =>
+      [icao, { icao, name, displayCode, continent: continents[code] }] as const))
+    catalogLoaded = true
+  })
+  catalogPromise.catch(() => { catalogPromise = undefined })
+  return catalogPromise
+}
 
 export function istanbulRoute(callsign: string | null) {
   const key = callsign?.trim().toUpperCase()
